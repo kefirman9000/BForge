@@ -950,6 +950,7 @@ def draw_maze_page(c, box, mz, title, theme=None, lw=1.6, solution=False, decora
     pad = icon_s * 0.9 if th else (0 if small else 16)
     mx0, my0, mw, mh = x0, y0 + pad, w, top - y0 - 2 * pad
     pics = Drawing(w, h)
+    taken = []
     if mz["shape"] == "circle":
         R = min(mw, mh) / 2 * 0.97
         cx, cy = mx0 + mw / 2, my0 + mh / 2
@@ -959,6 +960,7 @@ def draw_maze_page(c, box, mz, title, theme=None, lw=1.6, solution=False, decora
             sx = min(max(sx, x0 + icon_s / 2), x0 + w - icon_s / 2)
             sy = min(max(sy, y0 + icon_s / 2), top - icon_s / 2)
             icons.draw_icon(pics, th[0], sx - x0, sy - y0, icon_s)
+            taken.append((sx, sy))
             if dr * 1.3 > 14:
                 icons.draw_icon(pics, th[1], cx - x0, cy - y0, dr * 1.4)
         elif not small:
@@ -972,6 +974,7 @@ def draw_maze_page(c, box, mz, title, theme=None, lw=1.6, solution=False, decora
         if th:
             icons.draw_icon(pics, th[0], sxy[0] - x0, sxy[1] + icon_s * 0.55 - y0, icon_s)
             icons.draw_icon(pics, th[1], exy[0] - x0, exy[1] - icon_s * 0.55 - y0, icon_s)
+            taken += [(sxy[0], sxy[1] + icon_s * 0.55), (exy[0], exy[1] - icon_s * 0.55)]
         elif not small:
             c.setFont(bold, 10)
             c.drawCentredString(sxy[0], sxy[1] + 4, "START")
@@ -988,5 +991,7 @@ def draw_maze_page(c, box, mz, title, theme=None, lw=1.6, solution=False, decora
                     free.append((gx + fx * gw, gy + fy * gh))
     if decorate and th and not small:
         for (fx, fy) in free:
+            if any(m.hypot(fx - tx, fy - ty) < icon_s * 1.15 for tx, ty in taken):
+                continue
             icons.draw_icon(pics, rng.choice(th[2]), fx - x0, fy - y0, icon_s * 0.95)
     pics.draw_pdf(c, x0, y0, 1, max(1.2, lw * 0.9))
