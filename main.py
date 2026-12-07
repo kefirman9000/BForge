@@ -17,6 +17,7 @@ def selftest(out_dir):
         {"type": "puzzle", "title": "Selftest Crosswords", "puzzle_type": ["crossword", "scramble"], "count": 4,
          "difficulty": "expert", "seed": 7},
         {"type": "coloring", "title": "Selftest Kids", "style": "kids_objects", "detail": 0.1, "pages": 3, "seed": 8},
+        {"type": "activity", "title": "Selftest Activity", "pages": 40, "difficulty": "beginner", "seed": 12},
         {"type": "novel", "title": "Selftest Novel", "genre": "Mystery", "target_words": 2000, "chapters": 3,
          "_fake_llm": True, "seed": 5},
     ]
@@ -25,7 +26,11 @@ def selftest(out_dir):
         for rel in ("KDP/interior.pdf", "KDP/cover.pdf", "listing.txt", "front_cover.jpg"):
             p = os.path.join(out, rel)
             assert os.path.getsize(p) > 500, p
-        print("OK", s["type"], out, flush=True)
+        from bookforge import preflight
+        res = preflight.check(out, out_dir)
+        fails = [r for r in res if r[0] == "fail" and r[1] != "Duplicates"]
+        assert not fails, f"pre-flight failed for {out}: {fails}"
+        print("OK", s["type"], out, preflight.summary(res)[1], flush=True)
     # series: next volume of the first coloring book
     first = os.path.join(out_dir, "Selftest Mandalas")
     nxt = books.next_in_series(first, 1)[0]

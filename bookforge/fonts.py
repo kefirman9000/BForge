@@ -54,6 +54,10 @@ def register():
         addMapping(fam, 0, 1, i)
         addMapping(fam, 1, 0, b)
         addMapping(fam, 1, 1, bi)
+    # make an embedded font the canvas default so no page ever references
+    # the non-embedded built-in Helvetica (KDP requires embedded fonts)
+    from reportlab import rl_config
+    rl_config.canvas_basefontname = "FiraSans-Regular"
     for f in SINGLES:
         try:
             pdfmetrics.getFont(f)

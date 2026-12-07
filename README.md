@@ -24,6 +24,7 @@ Every book comes out ready to upload:
   - **Mazes**: rectangle, round (circular rings, finish in the centre), circle, heart, star, hexagon, diamond, triangle or mixed shapes. They can have themes (garden, space, ocean, pets, treats, holiday, road trip, pirates) with start and goal pictures and decorations to color in. Every maze is a "perfect" maze: one connected route from start to finish, which the generator checks.
   - **Crosswords**: free-form crisscross grids. Every word crosses another, and the generator checks that every row and column of letters is a clued word. Clues come from AI, from your own `word: clue` lines, or from the built-in clue lists.
 - **Series**: in the Library, "Make next in series" creates more books from an existing one. They reuse its settings and a slightly changed style DNA, and you can choose how similar they are and whether to keep the cover colors. Novels continue with the same characters and world in a new story.
+- **Kids activity books**: dot-to-dot pictures, tracing letters A-Z (each with a word and a picture to color) and numbers 0-10, spot the difference, counting pages, themed mazes and simple coloring pages, with answers at the back. The experience level sets dot counts, the number of differences, how high the counting goes, and maze size.
 - **Journals / planners / logbooks**: lined (wide or college ruled), dot grid, graph paper, blank, draw-and-write, gratitude, daily planner, weekly planner, habit tracker, reading log, recipe book, workout log and budget.
 - **Novels**: written chapter by chapter by a local [Ollama](https://ollama.com) model. The app first makes a story bible and an outline, keeps continuity notes as it goes, and writes the back-cover blurb. Progress is saved after every chapter, so you can stop and resume. The paperback is typeset with chapters starting on right-hand pages, running heads and hyphenation.
 
@@ -40,6 +41,15 @@ Per type you can also set:
 - **Coloring**: mandala symmetry, line thickness, a frame around each design, page numbers, and the front and back pages
 - **Puzzles**: grid size, words per puzzle, maze size, sudoku per page (1, 2 or 4), solutions on or off, types mixed or grouped, and your own word lists (`Theme: word, word, ...`)
 - **Novels**: genre, premise, audience, tone, point of view, tense, length, chapter count, dedication and chapter labels
+
+## Pre-flight checker
+After every book (and from the Library's **Pre-flight check** button) BookForge inspects the files and writes `preflight.txt`. The Library marks each book ✅, ⚠️ or ❌.
+- **Interior**: page count is within KDP's limits for the trim size and paper, every page is the exact trim size, all fonts are embedded, and no ink sits within 0.25 in of the edge or inside the gutter.
+- **Cover**: the size matches the spine width for the page count, fonts are embedded, the barcode area is clear, and there's no spine text under 80 pages.
+- **Kindle**: the EPUB structure is valid and the cover size is right.
+- **Listing**: title plus subtitle within 200 characters, no banned phrases, common trademarks, 4,000-character description limit, 7 keywords, and Etsy's 140-character title and 13 tags of 20 characters.
+- **Etsy files**: no more than 5, each up to 20 MB, file names up to 70 characters.
+- **Duplicates**: warns about repeated titles and near-identical pages across your books.
 
 ## AI (optional except for novels)
 Install Ollama and pull a model, e.g. `ollama pull qwen2.5:14b` (or `llama3.1:8b` on smaller GPUs).

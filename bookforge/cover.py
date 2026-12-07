@@ -398,3 +398,16 @@ def front_image(cover_pdf, geo, out_jpg, width_px=1600):
     crop.save(out_jpg, quality=92)
     pdf.close()
     return out_jpg
+
+
+def kindle_cover(front_jpg, out_jpg, w=1600, h=2560):
+    """KDP's ideal 1.6:1 ebook cover: the front cover centred on a soft,
+    blurred extension of itself (no empty bars)."""
+    from PIL import Image, ImageFilter
+    im = Image.open(front_jpg).convert("RGB")
+    bg = im.resize((w, h)).filter(ImageFilter.GaussianBlur(40))
+    s = min(w / im.width, h / im.height)
+    fg = im.resize((int(im.width * s), int(im.height * s)), Image.LANCZOS)
+    bg.paste(fg, ((w - fg.width) // 2, (h - fg.height) // 2))
+    bg.save(out_jpg, quality=92)
+    return out_jpg

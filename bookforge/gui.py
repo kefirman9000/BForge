@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
                                QSlider, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
                                QTextEdit, QVBoxLayout, QWidget)
 
-from . import APP_NAME, __version__, books, coloring, cover, fonts, icons, kdp, lowcontent, novel, puzzles, store, updater
+from . import (APP_NAME, __version__, activity, books, coloring, cover, fonts, icons, kdp, lowcontent, novel,
+               preflight, puzzles, store, updater)
 from .llm import Cancelled, Ollama
 
 STYLE = """
@@ -454,6 +455,58 @@ class ColoringForm(BookForm):
                 "trim": self.trim.currentData(), "paper": self.paper.currentData(), "etsy": self.etsy.isChecked()}
 
 
+class ActivityForm(BookForm):
+    kind = "activity"
+
+    def __init__(self, main):
+        super().__init__(main)
+        self.title_rows("e.g. Big Preschool Activity Book")
+        arow = QVBoxLayout()
+        self.acts = {}
+        for k, label in activity.ACTIVITIES.items():
+            cb = QCheckBox(label)
+            cb.setChecked(k != "trace_numbers")
+            self.acts[k] = cb
+            arow.addWidget(cb)
+        aw = QWidget()
+        aw.setLayout(arow)
+        self.form.addRow("Activities", aw)
+        self.level = combo(puzzles.LEVELS, "easy")
+        self.form.addRow("Experience level", self.level)
+        self.pages = spin(10, 300, 60)
+        self.form.addRow("Activity pages", self.pages)
+        hint = QLabel("Tracing adds one page per letter (26) or number (11); the rest of the pages rotate "
+                      "through the other activities. Answers for dot-to-dots, spot the difference, counting "
+                      "and mazes go at the back.")
+        hint.setWordWrap(True)
+        hint.setObjectName("hint")
+        self.form.addRow("", hint)
+        self.mtheme = combo(icons.THEME_NAMES, "mixed")
+        self.form.addRow("Maze theme", self.mtheme)
+        self.tfirst = QCheckBox("Tracing pages first (in order), then the other activities")
+        self.tfirst.setChecked(True)
+        self.form.addRow("", self.tfirst)
+        self.group = QCheckBox("Group activities by type instead of mixing them")
+        self.form.addRow("", self.group)
+        self.solutions = QCheckBox("Answer pages at the back")
+        self.solutions.setChecked(True)
+        self.form.addRow("", self.solutions)
+        self.add_common("8.5 x 11 in")
+        self.add_look("e.g. AGES 4-8")
+
+    def spec(self):
+        if not self.title.text().strip():
+            raise ValueError("Give the book a title.")
+        acts = [k for k, cb in self.acts.items() if cb.isChecked()]
+        if not acts:
+            raise ValueError("Tick at least one activity.")
+        return {"type": "activity", "title": self.title.text().strip(), "subtitle": self.subtitle.text().strip(),
+                "activities": acts, "difficulty": self.level.currentData(), "pages": self.pages.value(),
+                "maze_theme": self.mtheme.currentData(), "tracing_first": self.tfirst.isChecked(),
+                "group_types": self.group.isChecked(), "solutions": self.solutions.isChecked(),
+                "trim": self.trim.currentData(), "paper": self.paper.currentData(), "etsy": self.etsy.isChecked()}
+
+
 class PuzzleForm(BookForm):
     kind = "puzzle"
 
@@ -682,12 +735,13 @@ class MainWindow(QMainWindow):
         v.addLayout(top)
 
         self.tabs = QTabWidget()
-        self.forms = [ColoringForm(self), PuzzleForm(self), LowContentForm(self), NovelForm(self)]
-        for f, name in zip(self.forms, ["\U0001F3A8 Coloring", "\U0001F9E9 Puzzles", "\U0001F4D3 Journals && Planners",
-                                        "\U0001F4D6 Novel"]):
+        self.forms = [ColoringForm(self), ActivityForm(self), PuzzleForm(self), LowContentForm(self), NovelForm(self)]
+        for f, name in zip(self.forms, ["\U0001F3A8 Coloring", "\U0001F388 Activity", "\U0001F9E9 Puzzles",
+                                        "\U0001F4D3 Journals && Planners", "\U0001F4D6 Novel"]):
             f.add_jobs.connect(self.add_jobs)
             self.tabs.addTab(f, name)
-        self.tabs.addTab(self._queue_tab(), "⚙ Queue")
+        self.queue_tab = self._queue_tab()
+        self.tabs.addTab(self.queue_tab, "⚙ Queue")
         self.library = self._library_tab()
         self.tabs.addTab(self.library, "\U0001F4E6 Library")
         self.tabs.addTab(self._settings_tab(), "Settings")
@@ -796,7 +850,7 @@ class MainWindow(QMainWindow):
         self.refresh_queue()
         self.status.setText(f"Added {len(specs)} book(s) to the queue")
         if now:
-            self.tabs.setCurrentIndex(4)
+            self.tabs.setCurrentIndex(self.tabs.indexOf(self.queue_tab))
             self.start_queue()
 
     def refresh_queue(self):
@@ -979,7 +1033,7 @@ class MainWindow(QMainWindow):
         btns = QHBoxLayout()
         for text, fn in (("Open folder", lambda: self._lib_open("")), ("Interior PDF", lambda: self._lib_open("KDP/interior.pdf")),
                          ("Cover PDF", lambda: self._lib_open("KDP/cover.pdf")), ("Listing text", lambda: self._lib_open("listing.txt")),
-                         ("Copy description", self._copy_desc)):
+                         ("Copy description", self._copy_desc), ("\u2714 Pre-flight check", self._preflight)):
             b = QPushButton(text)
             b.clicked.connect(fn)
             btns.addWidget(b)
@@ -1019,7 +1073,14 @@ class MainWindow(QMainWindow):
         for d in dirs:
             if not os.path.exists(os.path.join(d, "KDP", "interior.pdf")):
                 continue
-            it = QListWidgetItem(os.path.basename(d))
+            status = ""
+            try:
+                with open(os.path.join(d, "preflight.txt"), encoding="utf-8") as f:
+                    first = f.readline()
+                status = next((ic for ic in preflight.ICON.values() if ic in first), "")
+            except OSError:
+                pass
+            it = QListWidgetItem((status + "  " if status else "") + os.path.basename(d))
             fc = os.path.join(d, "front_cover.jpg")
             if os.path.exists(fc):
                 it.setIcon(QIcon(QPixmap(fc).scaled(96, 128, Qt.KeepAspectRatio, Qt.SmoothTransformation)))
@@ -1062,11 +1123,26 @@ class MainWindow(QMainWindow):
                 l.setPixmap(pm.scaled(200, 260, Qt.KeepAspectRatio, Qt.SmoothTransformation))
             else:
                 l.clear()
-        try:
-            with open(os.path.join(d, "listing.txt"), encoding="utf-8") as f:
-                self.lib_listing.setPlainText(f.read())
-        except Exception:
-            self.lib_listing.clear()
+        text = ""
+        for name in ("preflight.txt", "listing.txt"):
+            try:
+                with open(os.path.join(d, name), encoding="utf-8") as f:
+                    text += f.read() + "\n"
+            except Exception:
+                pass
+        self.lib_listing.setPlainText(text)
+
+    def _preflight(self):
+        d = self._lib_dir()
+        if not d:
+            return
+        self.status.setText("Running pre-flight check\u2026")
+        root = self.settings.get("output_dir")
+        self._pf = Call(lambda: preflight.check(d, root))
+        self._pf.ok.connect(lambda r: (self._lib_select(), self.status.setText(
+            "Pre-flight: " + preflight.summary(r)[1])))
+        self._pf.err.connect(lambda e: QMessageBox.warning(self, APP_NAME, f"Pre-flight failed:\n{e}"))
+        self._pf.start()
 
     def _make_series(self):
         d = self._lib_dir()
@@ -1080,7 +1156,7 @@ class MainWindow(QMainWindow):
             return
         self.add_jobs(specs, False)
         self._log(f"\u2795 {len(specs)} book(s) added to the series of {os.path.basename(d)}")
-        self.tabs.setCurrentIndex(4)
+        self.tabs.setCurrentIndex(self.tabs.indexOf(self.queue_tab))
 
     def _lib_open(self, rel):
         d = self._lib_dir()

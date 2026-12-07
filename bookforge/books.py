@@ -13,12 +13,15 @@ import shutil
 import time
 
 from PIL import Image, ImageOps
+
+from .art import Drawing
 from reportlab.lib.utils import ImageReader
 
 from . import coloring, cover, fonts, icons, kdp, listing, lowcontent, novel, puzzles, typeset
 from .llm import Cancelled, Ollama
 
-BOOK_TYPES = {"coloring": "Coloring book", "puzzle": "Puzzle book", "lowcontent": "Journal / planner / log",
+BOOK_TYPES = {"coloring": "Coloring book", "activity": "Kids activity book", "puzzle": "Puzzle book",
+              "lowcontent": "Journal / planner / log",
               "novel": "Novel"}
 
 IMG_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".tif", ".tiff")
@@ -84,6 +87,9 @@ def run_job(spec, settings, log=print, progress=lambda f, m="": None, cancel=lam
     spec = dict(spec)
     spec.setdefault("seed", random.randrange(10 ** 9))
     rng = random.Random(spec["seed"])
+    # record the defaults each builder uses, so book.json always says what was made
+    spec.setdefault("trim", "6 x 9 in" if spec.get("type") in ("lowcontent", "novel") else "8.5 x 11 in")
+    spec.setdefault("paper", "cream" if spec.get("type") == "novel" else "white")
     # lock in the random choices so the book (and its series) can be recreated
     if spec.get("palette") in (None, "", -1):
         spec["palette"] = rng.randrange(len(cover.PALETTES))
@@ -92,7 +98,8 @@ def run_job(spec, settings, log=print, progress=lambda f, m="": None, cancel=lam
     ctx = Ctx(spec, settings, log, progress, cancel)
     kind = spec.get("type")
     t0 = time.time()
-    fn = {"coloring": build_coloring, "puzzle": build_puzzle, "lowcontent": build_lowcontent,
+    fn = {"coloring": build_coloring, "activity": build_activity, "puzzle": build_puzzle,
+          "lowcontent": build_lowcontent,
           "novel": build_novel}[kind]
     out = fn(ctx)
     log(f"Finished in {time.time() - t0:.0f}s -> {out}")
@@ -300,6 +307,17 @@ def _finish(ctx, out, kind, title, subtitle, author, interior, front, etsy_pdfs,
                                    title, preview_pages or [0])
         except Exception as e:
             ctx.log(f"Listing images skipped: {e}")
+    ctx.progress(0.96, "Pre-flight check")
+    try:
+        from . import preflight
+        res = preflight.check(out, ctx.out_root)
+        lvl, msg = preflight.summary(res)
+        ctx.log(f"Pre-flight: {preflight.ICON[lvl]} {msg} (see preflight.txt)")
+        for level, area, m in res:
+            if level == "fail":
+                ctx.log(f"   \u274c {area}: {m}")
+    except Exception as e:
+        ctx.log(f"Pre-flight check skipped: {e}")
     ctx.progress(1.0, "Done")
 
 
@@ -735,7 +753,7 @@ def build_novel(ctx):
                             subtitle, author, s.get("blurb") or state.get("blurb", ""), s["seed"],
                             genre=s.get("genre", ""), **_cover_opts(s))
     front = cover.front_image(cov_pdf, geo, os.path.join(out, "front_cover.jpg"))
-    kc = cover.front_image(cov_pdf, geo, os.path.join(out, "KDP", "kindle_cover.jpg"), 1600)
+    kc = cover.kindle_cover(front, os.path.join(out, "KDP", "kindle_cover.jpg"))
     from .epub import build_epub
     build_epub(os.path.join(out, "KDP", "kindle.epub"), state, author, kc,
                numbered_chapters=s.get("numbered_chapters", True))
@@ -818,7 +836,8 @@ def series_context(book_dirs):
 # =====================================================================
 def generate_ideas(llm, kind, count, niche=""):
     what = {"coloring": "coloring books (pattern based: mandalas, florals, geometric, stained glass, quotes)",
-            "puzzle": "puzzle books (word search, sudoku, mazes)",
+            "puzzle": "puzzle books (word search, sudoku, mazes, crosswords)",
+            "activity": "kids activity books (dot-to-dot, tracing, mazes, spot the difference, counting)",
             "lowcontent": "low-content journals, planners and logbooks",
             "novel": "novels"}[kind]
     prompt = f"""Suggest {count} profitable, specific book ideas for {what} to sell on Amazon KDP and Etsy.
@@ -827,3 +846,174 @@ No trademarks, brands, celebrities or franchises.
 Return JSON {{"ideas": [{{"title": "...", "subtitle": "...", "theme": "...", "notes": "who buys it and why"}}]}}"""
     data = llm.json("You are a self-publishing market researcher. Reply with JSON only.", prompt)
     return [i for i in data.get("ideas", []) if isinstance(i, dict) and i.get("title")][:count]
+
+
+# =====================================================================
+# Kids' activity books
+# =====================================================================
+def build_activity(ctx):
+    from . import activity as A
+    s = ctx.spec
+    author = _author(s, ctx.settings)
+    title = s.get("title") or "My Activity Book"
+    subtitle = s.get("subtitle", "")
+    out = ctx.out_dir(title)
+    n = int(s.get("pages", 40))
+    lvl_key = s.get("difficulty", "easy")
+    lvl = puzzles.level(lvl_key)
+    lvl_name = puzzles.LEVELS.get(lvl_key, lvl_key)
+    kinds = s.get("activities") or ["dots", "trace_letters", "spot", "count", "maze", "color"]
+    rng = random.Random(s["seed"])
+    theme_opt = s.get("maze_theme", "mixed")
+    themes = list(icons.THEMES)
+    theme_icons = sorted({nm for t in themes for nm in (icons.THEMES[t][0], icons.THEMES[t][1], *icons.THEMES[t][2])})
+
+    # build the page list: tracing runs in order (A-Z / 0-10), the rest rotate
+    pages = []
+    if "trace_letters" in kinds:
+        letters = [chr(ord("A") + i) for i in range(26)]
+        pages += [("trace", L_) for L_ in letters]
+    if "trace_numbers" in kinds:
+        pages += [("trace_num", str(i)) for i in range(11)]
+    others = [k for k in kinds if k not in ("trace_letters", "trace_numbers")]
+    if s.get("tracing_first", True):
+        tracing, pages = pages, []
+    else:
+        tracing = []
+    budget = max(0, n - len(pages) - len(tracing))
+    for i in range(budget if others else 0):
+        pages.append((others[i % len(others)], None))
+    if not s.get("group_types", False):
+        rng.shuffle(pages)
+    pages = tracing + pages
+    items = []  # (no, kind, data)
+    for no, (kind, arg) in enumerate(pages, 1):
+        if kind == "dots":
+            items.append((no, kind, (rng.choice(A.DOT_ICONS), A.DOT_COUNTS.get(lvl_key, 18))))
+        elif kind == "spot":
+            names = rng.sample(theme_icons, 6)
+            k = A.SPOT_COUNTS.get(lvl_key, 5)
+            sc = A.scene(500, 300, rng, names, max(k + 5, 10))
+            b, diffs = A.make_differences(sc, rng, k, 500, 300, names)
+            items.append((no, kind, (sc, b, diffs, len(diffs))))
+        elif kind == "count":
+            items.append((no, kind, A.counting(rng, lvl_key)))
+        elif kind == "maze":
+            shape = rng.choice([k_ for k_ in puzzles.MAZE_SHAPES if k_ not in ("mixed",)])
+            th = rng.choice(themes) if theme_opt == "mixed" else (None if theme_opt == "none" else theme_opt)
+            if shape == "circle":
+                mz = puzzles.theta_maze(lvl["rings"], rng)
+            else:
+                cols = lvl["maze"]
+                mz = puzzles.shaped_maze(shape, cols, cols if shape != "rect" else int(cols * 1.3), rng)
+            items.append((no, kind, (mz, th)))
+        elif kind == "color":
+            items.append((no, kind, rng.randrange(10 ** 9)))
+        else:
+            items.append((no, kind, arg))
+
+    def page_fn(no, kind, data):
+        def f(c, L, pn):
+            box = L.content_box(pn)
+            if kind == "dots":
+                A.draw_dots_page(c, box, data[0], data[1], f"Dot-to-dot #{no}")
+            elif kind == "spot":
+                sc, b, diffs, k = data
+                A.draw_spot_page(c, box, f"Spot the difference #{no}", sc, b, diffs, 500, 300, k)
+            elif kind == "count":
+                A.draw_count_page(c, box, f"Let's count! #{no}", data, s["seed"] + no)
+            elif kind == "maze":
+                mz, th = data
+                puzzles.draw_maze_page(c, box, mz, f"Maze #{no}", th, lvl["lw"], seed=s["seed"] + no)
+            elif kind == "color":
+                x, y, w, h = box
+                d = icons.kids_objects_page(w, h, data, 0.15 if lvl_key in ("beginner", "easy") else 0.4)
+                d.draw_pdf(c, x, y, 1, 2.6 if lvl_key in ("beginner", "easy") else 1.6)
+            elif kind == "trace":
+                icon, word = A.LETTER_WORDS.get(data, (None, None))
+                A.draw_trace_page(c, box, data, word, icon, data.lower())
+            elif kind == "trace_num":
+                x, y, w, h = box
+                A.draw_trace_page(c, box, data, A.NUMBER_WORDS[int(data)], None)
+                # count-along dots for small numbers
+                if 0 < int(data) <= 10:
+                    d = Drawing(w, h)
+                    for i in range(int(data)):
+                        icons.draw_icon(d, "star", w * 0.62 + (i % 5) * w * 0.075, h * 0.93 - (i // 5) * w * 0.075,
+                                        w * 0.065)
+                    d.draw_pdf(c, x, y, 1, 1.4)
+        return f
+
+    def answers(b):
+        sols = [t for t in items if t[1] in ("dots", "spot", "count", "maze")]
+        if not sols or not s.get("solutions", True):
+            return
+        b.ensure_recto() if not b.printable else None
+        b.add(typeset.section_page("Answers"))
+        for start in range(0, len(sols), 4):
+            chunk = sols[start:start + 4]
+
+            def f(c, L, pn, chunk=chunk):
+                x, y, w, h = L.content_box(pn)
+                cw, ch = w / 2, h / 2
+                for j, (no, kind, data) in enumerate(chunk):
+                    box = (x + (j % 2) * cw + 6, y + h - (j // 2 + 1) * ch + 6, cw - 12, ch - 12)
+                    if kind == "dots":
+                        A.draw_dots_page(c, box, data[0], data[1], f"#{no}", answers=True, small=True)
+                    elif kind == "spot":
+                        sc, b_, diffs, k = data
+                        A.draw_spot_page(c, box, f"#{no}", sc, b_, diffs, 500, 300, k, answers=True, small=True)
+                    elif kind == "count":
+                        A.draw_count_page(c, box, f"#{no}", data, s["seed"] + no, answers=True, small=True)
+                    else:
+                        mz, th = data
+                        puzzles.draw_maze_page(c, box, mz, f"#{no}", None, 0.7, solution=True, decorate=False,
+                                               small=True)
+            b.add(f, True)
+
+    def make_book(trim, printable):
+        b = typeset.PageBook(trim, printable=printable)
+        b.add(typeset.title_page(title, subtitle, author, title_font=_tfont(s) if s.get("title_font") else
+                                 fonts.bold(fonts.KIDS)))
+        b.add(typeset.copyright_page(title, author, "activity"))
+        if not printable and s.get("belongs_to", True):
+            b.add(typeset.belongs_to_page())
+        for no, kind, data in items:
+            b.add(page_fn(no, kind, data), True)
+        answers(b)
+        if s.get("thank_you", True):
+            b.add(typeset.thank_you_page(author, "activity book"))
+        return b
+
+    ctx.progress(0.3, "Drawing activity pages")
+    book = make_book(s.get("trim", "8.5 x 11 in"), False)
+    interior = os.path.join(out, "KDP", "interior.pdf")
+    pages_n = book.render(interior, lambda f: ctx.progress(0.3 + 0.3 * f, "Drawing activity pages"), title)
+    ctx.log(f"KDP interior: {pages_n} pages, {len(items)} activities ({lvl_name})")
+    names = [A.ACTIVITIES[k] .lower() for k in kinds if k in A.ACTIVITIES]
+    blurb = s.get("blurb") or (
+        f"Hours of screen-free fun! {title} is packed with {len(items)} activities: "
+        f"{', '.join(names[:-1]) + ' and ' + names[-1] if len(names) > 1 else names[0]}. "
+        f"Big, clear pages made for {lvl_name.split('(')[-1].rstrip(')') if '(' in lvl_name else 'young learners'}, "
+        f"with answers at the back.\n\nPerfect for road trips, rainy days, classrooms and gifts.")
+    ctx.progress(0.62, "Making the cover")
+    cov_pdf = os.path.join(out, "KDP", "cover.pdf")
+    sample = icons.kids_objects_page(400, 520, s["seed"], 0.15)
+    badge = lvl_name.split("(")[-1].rstrip(")").title() if "(" in lvl_name else ""
+    geo = cover.build_cover(cov_pdf, "coloring", s.get("trim", "8.5 x 11 in"), pages_n, s.get("paper", "white"),
+                            title, subtitle, author, blurb, s["seed"], sample_drawing=sample, sample_lw=2.4,
+                            style="floral", badge=s.get("badge", badge),
+                            back_samples=[icons.kids_objects_page(400, 520, s["seed"] + k, 0.15) for k in (1, 2, 3)],
+                            font_key=s.get("title_font") or "kids", palette=_cover_opts(s)["palette"])
+    front = cover.front_image(cov_pdf, geo, os.path.join(out, "front_cover.jpg"))
+    etsy = []
+    if s.get("etsy", True):
+        for size in _sizes(s):
+            pb = make_book(size, True)
+            p = os.path.join(out, "Etsy", f"{slugify(title)} - {size}.pdf")
+            pb.render(p, None, title)
+            etsy.append(p)
+    _finish(ctx, out, "activity", title, subtitle, author, interior, front, etsy,
+            {"summary": blurb, "contents": f"{len(items)} kids activities: {', '.join(names)} ({lvl_name})",
+             "size": s.get("trim"), "pages": pages_n, "audience": lvl_name}, preview_pages=[2, 3, 4, 5, 6])
+    return out

@@ -14,6 +14,7 @@ KIND_WORDS = {
     "puzzle": "puzzle book",
     "lowcontent": "journal / notebook",
     "novel": "novel",
+    "activity": "kids activity book",
 }
 
 
@@ -50,6 +51,14 @@ def normalize(data, title, subtitle):
         t = _clean_tag(t, 20)
         if t and t not in seen:
             seen.add(t)
+            out["etsy_tags"].append(t)
+    extra = ["printable pdf", "instant download", "digital download", "gift idea", "print at home",
+             "us letter and a4", "activity pages", "relaxing activity", "screen free fun", "rainy day activity",
+             "birthday gift", "holiday gift", "stocking stuffer", "kids activity", "adult activity"]
+    for t in extra:
+        if len(out["etsy_tags"]) >= 13:
+            break
+        if t not in out["etsy_tags"]:
             out["etsy_tags"].append(t)
     out["etsy_tags"] = out["etsy_tags"][:13]
     return out
