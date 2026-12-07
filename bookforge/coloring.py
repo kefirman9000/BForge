@@ -9,6 +9,7 @@ from . import art
 from .art import Drawing, TAU, polar
 
 STYLES = {
+    "kids_objects": "Kids: friendly pictures",
     "mandala": "Mandalas",
     "stained_glass": "Stained glass",
     "rose_window": "Rose windows",
@@ -26,10 +27,60 @@ def line_width(detail):
     return 3.2 - 2.2 * max(0.0, min(1.0, detail))
 
 
-def make_page(style, w, h, seed, detail=0.7, sym=None):
+def make_dna(seed, style="mandala"):
+    """A book's visual 'style DNA': which motifs, symmetries, layouts and
+    proportions its pages draw from. Every page is still unique, but pages of
+    one book (and books of one series) share a family look."""
+    rng = random.Random(seed * 31 + 7)
+    motifs = rng.sample(MOTIFS, rng.randint(6, 10))
+    return {
+        "motifs": motifs,
+        "syms": sorted(rng.sample([6, 8, 10, 12, 14, 16, 18, 20, 24, 32], rng.randint(2, 4))),
+        "centers": rng.sample(CENTERS, rng.randint(2, 4)),
+        "layouts": rng.sample(LAYOUTS, rng.randint(1, 3)),
+        "band": round(rng.uniform(0.75, 1.3), 2),
+        "ring_chance": round(rng.uniform(0.35, 0.85), 2),
+        "gap": round(rng.uniform(0.0, 1.6), 2),
+        "double": round(rng.uniform(0.0, 0.5), 2),
+        "corners": rng.choice(["mandalas", "mandalas", "petals", "plain"]),
+        "styles": rng.sample(MIXABLE, rng.randint(2, 4)),
+        "glass_cells": round(rng.uniform(0.7, 1.4), 2),
+        "fills": rng.sample(FILLS, rng.randint(5, len(FILLS))),
+        "flowers": rng.sample(FLOWER_KINDS, rng.randint(2, len(FLOWER_KINDS))),
+        "tiles": rng.sample(["hex", "square", "triangle"], rng.randint(1, 3)),
+    }
+
+
+def mutate_dna(dna, seed, amount=0.3):
+    """Close relative of a DNA for the next book in a series."""
     rng = random.Random(seed)
+    new = json_copy(dna)
+    fresh = make_dna(seed)
+    for key in ("motifs", "fills", "flowers", "centers"):
+        pool = [m for m in fresh[key] if m not in new[key]]
+        for _ in range(max(1, int(len(new[key]) * amount))):
+            if pool and new[key]:
+                new[key][rng.randrange(len(new[key]))] = pool.pop()
+        new[key] = list(dict.fromkeys(new[key]))
+    if rng.random() < amount:
+        new["syms"] = fresh["syms"]
+    if rng.random() < amount:
+        new["layouts"] = list(dict.fromkeys(new["layouts"] + fresh["layouts"][:1]))
+    for key in ("band", "ring_chance", "gap", "double", "glass_cells"):
+        new[key] = round(new[key] * rng.uniform(1 - amount / 2, 1 + amount / 2), 2)
+    return new
+
+
+def json_copy(x):
+    import json
+    return json.loads(json.dumps(x))
+
+
+def make_page(style, w, h, seed, detail=0.7, sym=None, dna=None):
+    rng = random.Random(seed)
+    dna = dna or make_dna(seed // 1009 if seed > 10000 else seed, style)
     if style == "mixed":
-        style = rng.choice(MIXABLE)
+        style = rng.choice(dna.get("styles") or MIXABLE)
     fn = {
         "mandala": mandala_page,
         "stained_glass": stained_glass,
@@ -38,9 +89,12 @@ def make_page(style, w, h, seed, detail=0.7, sym=None):
         "floral": floral,
         "geometric": geometric,
         "kids_shapes": kids_shapes,
+        "kids_objects": lambda w, h, r, det: __import__("bookforge.icons", fromlist=["x"]).kids_objects_page(w, h, r.random() * 1e9, det),
     }.get(style, mandala_page)
     if fn is mandala_page:
-        return mandala_page(w, h, rng, detail, sym)
+        return mandala_page(w, h, rng, detail, sym, dna)
+    if fn in (stained_glass, patchwork, floral, geometric):
+        return fn(w, h, rng, detail, dna=dna)
     return fn(w, h, rng, detail)
 
 
@@ -48,51 +102,96 @@ def make_page(style, w, h, seed, detail=0.7, sym=None):
 # Mandala
 # =====================================================================
 MOTIFS = ["petals", "scallops", "dots", "zigzag", "teardrops", "lattice", "leaves", "spikes", "beads",
-          "arches"]
+          "arches", "waves", "crescents", "rays", "stars", "flowers", "loops", "checker", "double_petals",
+          "hearts", "triangles"]
+KIDS_MOTIFS = ("petals", "scallops", "dots", "zigzag", "leaves", "arches", "hearts", "stars", "flowers")
+CENTERS = ["star", "flower", "dots", "spiral", "polygon", "rings"]
+LAYOUTS = ["single", "single", "cluster", "offset", "quad", "frame"]
+FLOWER_KINDS = ["daisy", "rose", "layered", "sun", "spiral"]
 
 
-def mandala(d, cx, cy, R, rng, detail, sym=None):
-    sym = sym or (rng.choice([6, 8, 8, 10]) if detail < 0.35 else rng.choice([8, 10, 12, 12, 16, 16, 20, 24]))
+def mandala(d, cx, cy, R, rng, detail, sym=None, dna=None, band_mult=1.0):
+    dna = dna or {}
+    syms = dna.get("syms") or [8, 10, 12, 16, 20, 24]
+    if detail < 0.35:
+        syms = [x for x in syms if x <= 12] or [6, 8, 10]
+    sym = sym or rng.choice(syms)
     if R < 90:
         sym = min(sym, 8)
         detail = min(detail, 0.3)
+    elif R < 170:
+        sym = min(sym, 12)
+        detail = min(detail, 0.55)
     # centre
-    r = R * rng.uniform(0.07, 0.11)
-    d.circle(cx, cy, r)
-    if detail > 0.3:
-        d.line(art.star_pts(cx, cy, r * 0.85, r * 0.45, max(5, sym // 2)), True)
-        d.circle(cx, cy, r * 0.25)
-    else:
-        d.circle(cx, cy, r * 0.45)
+    r = R * rng.uniform(0.06, 0.14)
+    center(d, cx, cy, r, rng.choice(dna.get("centers") or CENTERS), sym, detail)
     last = None
-    band_scale = 1.6 - 0.8 * detail
+    band_scale = (1.6 - 0.8 * detail) * dna.get("band", 1.0) * band_mult * (1 + max(0.0, (220 - R) / 220))
+    motifs = dna.get("motifs") or MOTIFS
+    if detail < 0.35:
+        motifs = [m for m in motifs if m in KIDS_MOTIFS] or list(KIDS_MOTIFS)
+    # occasional wide "hero" band per mandala
+    hero = rng.random() < 0.5
+    rot = rng.random() * TAU / sym
     while r < R * 0.985:
-        t = max(R * rng.uniform(0.07, 0.13) * band_scale, 9.0 + 6 * (1 - detail))
+        t = max(R * rng.uniform(0.06, 0.14) * band_scale, 9.0 + 6 * (1 - detail))
+        if hero and r > R * 0.35:
+            t *= 1.7
+            hero = False
         if r + t > R:
             t = R - r
         if t < max(R * 0.035, 7.0):
             break
-        choices = [m for m in MOTIFS if m != last]
-        if detail < 0.35:
-            choices = [m for m in choices if m in ("petals", "scallops", "dots", "zigzag", "leaves", "arches")]
+        choices = [m for m in motifs if m != last] or motifs
         kind = rng.choice(choices)
         last = kind
         mult = rng.choice([1, 1, 2]) if detail > 0.4 else 1
-        ring_motif(d, cx, cy, r, r + t, sym * mult, kind, rng, detail)
+        if kind == "double_petals" and rng.random() > dna.get("double", 0.3) + 0.3:
+            kind = "petals"
+        ring_motif(d, cx, cy, r, r + t, sym * mult, kind, rng, detail, rot if rng.random() < 0.5 else 0.0)
         r += t
-        if rng.random() < 0.6 or kind in ("dots", "zigzag", "lattice", "beads"):
+        if rng.random() < dna.get("ring_chance", 0.6) or kind in ("dots", "zigzag", "lattice", "beads", "checker"):
             d.circle(cx, cy, r)
-            gap = R * rng.uniform(0.0, 0.025) * (0.5 + detail)
+            gap = R * rng.uniform(0.0, 0.025) * (0.5 + detail) * dna.get("gap", 1.0)
             if gap > R * 0.012 and r + gap < R:
                 r += gap
                 d.circle(cx, cy, r)
     return d
 
 
-def ring_motif(d, cx, cy, r0, r1, M, kind, rng, detail):
+def center(d, cx, cy, r, kind, sym, detail):
+    d.circle(cx, cy, r)
+    if detail <= 0.3:
+        d.circle(cx, cy, r * 0.45)
+        return
+    n = max(5, sym // 2)
+    if kind == "star":
+        d.line(art.star_pts(cx, cy, r * 0.85, r * 0.45, n), True)
+        d.circle(cx, cy, r * 0.25)
+    elif kind == "flower":
+        for k in range(n):
+            d.line(art.petal(cx, cy, r * 0.22, r * 0.88, k * TAU / n, TAU / n * 0.45), True)
+        d.circle(cx, cy, r * 0.22)
+    elif kind == "dots":
+        d.circle(cx, cy, r * 0.3)
+        for k in range(n):
+            x, y = polar(cx, cy, r * 0.65, k * TAU / n)
+            d.circle(x, y, min(r * 0.2, r * 0.65 * math.sin(math.pi / n) * 0.8))
+    elif kind == "spiral":
+        for k in range(3):
+            d.line([polar(cx, cy, r * 0.9 * t / 30, k * TAU / 3 + t * 0.2) for t in range(31)])
+    elif kind == "polygon":
+        d.line(art.regular_poly(cx, cy, r * 0.85, n, 0), True)
+        d.line(art.regular_poly(cx, cy, r * 0.5, n, math.pi / n), True)
+    else:
+        for f in (0.7, 0.45, 0.2):
+            d.circle(cx, cy, r * f)
+
+
+def ring_motif(d, cx, cy, r0, r1, M, kind, rng, detail, rot=0.0):
     t = r1 - r0
     step = TAU / M
-    off = rng.choice([0, step / 2])
+    off = rng.choice([0, step / 2]) + rot
     if kind == "petals":
         for k in range(M):
             a = off + k * step
@@ -173,19 +272,148 @@ def ring_motif(d, cx, cy, r0, r1, M, kind, rng, detail):
             a = off + k * s
             d.line([polar(cx, cy, r0, a), polar(cx, cy, r1, a + s)])
             d.line([polar(cx, cy, r0, a + s), polar(cx, cy, r1, a)])
+    elif kind == "waves":
+        d.circle(cx, cy, r0)
+        amp = t * 0.22
+        for f in ((0.35, 0), (0.65, math.pi)) if detail > 0.4 else ((0.5, 0),):
+            rr = r0 + t * f[0]
+            n = max(90, M * 12)
+            d.line([polar(cx, cy, rr + amp * math.sin(M * TAU * i / n + f[1]), TAU * i / n) for i in range(n)], True)
+    elif kind == "crescents":
+        for k in range(M):
+            a = off + k * step
+            x, y = polar(cx, cy, r0 + t * 0.5, a)
+            rr = min(t * 0.42, (r0 + t / 2) * math.sin(step / 2) * 0.9)
+            d.line(art.arc_pts(x, y, rr, a + math.pi * 0.5, a + math.pi * 1.5, 14) +
+                   art.arc_pts(x - rr * 0.35 * math.cos(a), y - rr * 0.35 * math.sin(a), rr * 0.8,
+                               a + math.pi * 1.4, a + math.pi * 0.6, 12), True)
+    elif kind == "rays":
+        d.circle(cx, cy, r0)
+        for k in range(M * 2):
+            a = off + k * step / 2
+            d.line([polar(cx, cy, r0, a), polar(cx, cy, r1 - (t * 0.25 if k % 2 else 0), a)], False, 0.8)
+    elif kind == "stars":
+        rr = min(t * 0.45, (r0 + t / 2) * math.sin(step / 2) * 0.9)
+        for k in range(M):
+            x, y = polar(cx, cy, r0 + t / 2, off + k * step)
+            d.line(art.star_pts(x, y, rr, rr * 0.45, 5, off + k * step), True)
+    elif kind == "flowers":
+        rr = min(t * 0.45, (r0 + t / 2) * math.sin(step / 2) * 0.9)
+        for k in range(M):
+            x, y = polar(cx, cy, r0 + t / 2, off + k * step)
+            for j in range(5):
+                d.line(art.petal(x, y, rr * 0.25, rr, j * TAU / 5 + off + k * step, 0.55), True, 0.8)
+            d.circle(x, y, rr * 0.25, 0.8)
+    elif kind == "loops":
+        n = M * 2
+        rr = (r0 + t / 2) * math.sin(math.pi / n) * 1.35
+        rr = min(rr, t * 0.5)
+        for k in range(n):
+            x, y = polar(cx, cy, r0 + t / 2, off + k * TAU / n)
+            d.circle(x, y, rr, 0.85)
+    elif kind == "checker":
+        mid = r0 + t / 2
+        d.circle(cx, cy, r0)
+        d.circle(cx, cy, mid)
+        n = M * 2
+        for k in range(n):
+            a = off + k * TAU / n
+            if k % 2:
+                d.line([polar(cx, cy, r0, a), polar(cx, cy, mid, a)])
+            else:
+                d.line([polar(cx, cy, mid, a), polar(cx, cy, r1, a)])
+    elif kind == "double_petals":
+        for k in range(M):
+            a = off + k * step
+            d.line(art.petal(cx, cy, r0, r1, a, step * 0.48, 0.55), True)
+            d.line(art.petal(cx, cy, r0, r0 + t * 0.62, a + step / 2, step * 0.3, 0.5), True, 0.85)
+    elif kind == "hearts":
+        rr = min(t * 0.5, (r0 + t / 2) * math.sin(step / 2) * 0.95)
+        for k in range(M):
+            a = off + k * step
+            x, y = polar(cx, cy, r0 + t / 2, a)
+            d.line(art.rotate_pts(art.heart_pts(x, y, rr), x, y, a - math.pi / 2), True)
+    elif kind == "triangles":
+        d.circle(cx, cy, r0)
+        for k in range(M):
+            a = off + k * step
+            pts = [polar(cx, cy, r0, a - step * 0.45), polar(cx, cy, r1, a), polar(cx, cy, r0, a + step * 0.45)]
+            d.line(pts, True)
+            if detail > 0.5 and t > 14:
+                d.line([polar(cx, cy, r0 + t * 0.15, a - step * 0.22), polar(cx, cy, r1 - t * 0.3, a),
+                        polar(cx, cy, r0 + t * 0.15, a + step * 0.22)], True, 0.75)
 
 
-def mandala_page(w, h, rng, detail, sym=None):
+def mandala_page(w, h, rng, detail, sym=None, dna=None):
+    dna = dna or {}
     d = Drawing(w, h)
+    layout = rng.choice(dna.get("layouts") or ["single"])
+    if detail < 0.35 and layout in ("cluster", "offset"):
+        layout = "single"
+    if layout == "quad":
+        rr = min(w / 2, h / 2) / 2 * 0.95 if detail < 0.35 else min(w, h) / 4 * 0.96
+        cols, rows = 2, max(2, int(h // (2 * rr)))
+        for i in range(cols):
+            for j in range(rows):
+                x = w * (i + 0.5) / cols
+                y = h * (j + 0.5) / rows
+                mandala(d, x, y, min(w / cols, h / rows) / 2 * 0.95, random.Random(rng.random()), detail, sym, dna)
+        return d
+    if layout == "offset":
+        # a huge mandala centred on a corner or edge, cropped by the page
+        cx, cy = rng.choice([(0, 0), (w, 0), (0, h), (w, h), (w / 2, 0), (0, h / 2)])
+        R = math.hypot(w, h) * rng.uniform(0.55, 0.78)
+        sub = Drawing(w, h)
+        mandala(sub, cx, cy, R, rng, detail, sym, dna, band_mult=0.55)
+        for kind, data, wm in sub.items:
+            if kind == "line":
+                pts, closed = data
+                for seg in art.clip_polyline(pts, (0, 0, w, h), closed):
+                    d.line(seg, False, wm)
+            elif kind == "fill" and all(0 <= x <= w and 0 <= y <= h for x, y in data):
+                d.fill(data, wm)
+        d.line([(0, 0), (w, 0), (w, h), (0, h)], True, 1.3)
+        return d
+    if layout == "cluster":
+        R = min(w, h) / 2 * rng.uniform(0.62, 0.75)
+        cx = w / 2 + rng.uniform(-1, 1) * (w / 2 - R) * 0.9
+        cy = h / 2 + rng.uniform(-1, 1) * (h / 2 - R) * 0.9
+        mandala(d, cx, cy, R, rng, detail, sym, dna)
+
+        def reject(x, y, r):
+            return math.hypot(x - cx, y - cy) < R + r + 6
+        for (x, y, r) in pack_circles(w, h, rng, min(w, h) * 0.2, 30, tries=1200, reject=reject, margin=6):
+            mandala(d, x, y, r, random.Random(rng.random()), detail * 0.85, None, dna)
+        return d
     cx, cy = w / 2, h / 2
     R = min(w, h) / 2 * 0.98
-    mandala(d, cx, cy, R, rng, detail, sym)
-    if detail > 0.45:
-        _fill_around(d, w, h, cx, cy, R, rng, detail)
+    mandala(d, cx, cy, R, rng, detail, sym, dna)
+    if layout == "frame" and detail > 0.35:
+        # decorative border band around the page
+        band = min(w, h) * 0.06
+        d.line([(0, 0), (w, 0), (w, h), (0, h)], True, 1.3)
+        d.line([(band, band), (w - band, band), (w - band, h - band), (band, h - band)], True, 1.0)
+        per = 2 * (w + h)
+        n = int(per / (band * 1.1))
+        for k in range(n):
+            t = k / n * per
+            if t < w:
+                x, y = t, band / 2
+            elif t < w + h:
+                x, y = w - band / 2, t - w
+            elif t < 2 * w + h:
+                x, y = w - (t - w - h), h - band / 2
+            else:
+                x, y = band / 2, h - (t - 2 * w - h)
+            if band < x < w - band or band < y < h - band:
+                d.circle(x, y, band * 0.32, 0.8)
+        return d
+    if detail > 0.45 and dna.get("corners", "mandalas") != "plain":
+        _fill_around(d, w, h, cx, cy, R, rng, detail, dna)
     return d
 
 
-def _fill_around(d, w, h, cx, cy, R, rng, detail):
+def _fill_around(d, w, h, cx, cy, R, rng, detail, dna=None):
     """Quarter mandalas in the corners and small ones in empty bands, kept
     clear of the main circle of radius R."""
     dist = math.hypot(w / 2, h / 2)
@@ -194,7 +422,7 @@ def _fill_around(d, w, h, cx, cy, R, rng, detail):
         sym = rng.choice([8, 12, 16])
         sub = Drawing(w, h)
         for (x, y) in ((0, 0), (w, 0), (0, h), (w, h)):
-            mandala(sub, x, y, rc, random.Random(rng.random()), detail * 0.8, sym)
+            mandala(sub, x, y, rc, random.Random(rng.random()), detail * 0.8, sym, dna)
         for kind, data, wm in sub.items:
             if kind == "line":
                 pts, closed = data
@@ -209,7 +437,7 @@ def _fill_around(d, w, h, cx, cy, R, rng, detail):
             for i in range(n):
                 x = rc + (w - 2 * rc) * (i + 0.5) / n
                 if math.hypot(x - cx, y - cy) - rr > R + 4 and rr > 28:
-                    mandala(d, x, y, rr, random.Random(rng.random()), detail * 0.5)
+                    mandala(d, x, y, rr, random.Random(rng.random()), detail * 0.5, None, dna)
 
 
 # =====================================================================
@@ -239,10 +467,10 @@ def _glass_cells(d, cells, rng, detail, round_frac=0.22):
                 d.circle(x, y, rad * 0.35, 0.75)
 
 
-def stained_glass(w, h, rng, detail):
+def stained_glass(w, h, rng, detail, dna=None):
     d = Drawing(w, h)
     box = (0, 0, w, h)
-    n = int(18 + 70 * detail)
+    n = int((18 + 70 * detail) * (dna or {}).get("glass_cells", 1.0) * rng.uniform(0.8, 1.2))
     pts = [(rng.uniform(0, w), rng.uniform(0, h)) for _ in range(n)]
     pts = _lloyd(pts, box, 2)
     d.line([(0, 0), (w, 0), (w, h), (0, h)], True, 1.4)
@@ -421,7 +649,8 @@ def fill_pattern(d, box, kind, rng, detail):
             row += 1
 
 
-def patchwork(w, h, rng, detail):
+def patchwork(w, h, rng, detail, dna=None):
+    fills = (dna or {}).get("fills") or FILLS
     d = Drawing(w, h)
     min_size = min(w, h) * (0.12 + 0.18 * (1 - detail))
     cells = _split((0, 0, w, h), rng, min_size)
@@ -433,7 +662,7 @@ def patchwork(w, h, rng, detail):
             continue
         inner = (x + gap, y + gap, x + cw - gap, y + ch - gap)
         d.line([(inner[0], inner[1]), (inner[2], inner[1]), (inner[2], inner[3]), (inner[0], inner[3])], True, 0.9)
-        kind = rng.choice([k for k in FILLS if k != last])
+        kind = rng.choice([k for k in fills if k != last] or fills)
         last = kind
         fill_pattern(d, inner, kind, rng, detail)
     return d
@@ -458,8 +687,9 @@ def pack_circles(w, h, rng, r_max, r_min, tries=2500, reject=None, margin=2.0):
     return circles
 
 
-def flower(d, x, y, r, rng, detail):
-    kind = rng.choice(["daisy", "rose", "layered", "sun", "spiral"] if detail > 0.3 else ["daisy", "sun"])
+def flower(d, x, y, r, rng, detail, kinds=None):
+    kinds = kinds or FLOWER_KINDS
+    kind = rng.choice(kinds if detail > 0.3 else ([k for k in kinds if k in ("daisy", "sun")] or ["daisy", "sun"]))
     if kind == "daisy":
         n = rng.choice([5, 6, 8, 10, 12])
         for k in range(n):
@@ -508,13 +738,13 @@ def leaf(d, x, y, r, rng):
     d.line([p0, (p0[0] + r * 1.5 * math.cos(a), p0[1] + r * 1.5 * math.sin(a))], False, 0.75)
 
 
-def floral(w, h, rng, detail, reject=None, frame=True):
+def floral(w, h, rng, detail, reject=None, frame=True, dna=None):
     d = Drawing(w, h)
     r_max = min(w, h) * (0.16 + 0.12 * (1 - detail))
     r_min = r_max * (0.12 if detail > 0.5 else 0.35)
     for (x, y, r) in pack_circles(w, h, rng, r_max, r_min, reject=reject):
         if r > r_max * 0.3:
-            flower(d, x, y, r, rng, detail)
+            flower(d, x, y, r, rng, detail, (dna or {}).get("flowers"))
         elif r > r_max * 0.18:
             leaf(d, x, y, r * 0.6, rng)
         elif detail > 0.5:
@@ -527,11 +757,11 @@ def floral(w, h, rng, detail, reject=None, frame=True):
 # =====================================================================
 # Geometric tiles
 # =====================================================================
-def geometric(w, h, rng, detail):
+def geometric(w, h, rng, detail, dna=None):
     d = Drawing(w, h)
     box = (0, 0, w, h)
     s = min(w, h) * (0.07 + 0.09 * (1 - detail)) * rng.uniform(0.9, 1.25)
-    tile = rng.choice(["hex", "square", "triangle"])
+    tile = rng.choice((dna or {}).get("tiles") or ["hex", "square", "triangle"])
     inner = rng.choice(["star", "flower", "nested", "circle"])
 
     def deco(cx, cy, r, n, rot):

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
                                QSlider, QSpinBox, QSplitter, QTableWidget, QTableWidgetItem, QTabWidget,
                                QTextEdit, QVBoxLayout, QWidget)
 
-from . import APP_NAME, __version__, books, coloring, cover, fonts, kdp, lowcontent, novel, store, updater
+from . import APP_NAME, __version__, books, coloring, cover, fonts, icons, kdp, lowcontent, novel, puzzles, store, updater
 from .llm import Cancelled, Ollama
 
 STYLE = """
@@ -390,10 +390,20 @@ class ColoringForm(BookForm):
         self._lw_timer.timeout.connect(self.refresh_preview)
         self.preview = PreviewPane()
         self.layout().addWidget(self.preview, 2)
+        self.dna = coloring.make_dna(random.randrange(10 ** 9))
+        look = QPushButton("\U0001F3B2  New look (style DNA)")
+        look.setToolTip("Every book has a 'style DNA' (motifs, symmetries, layouts). Pages vary, but share "
+                        "this family look. Press for a different look.")
+        look.clicked.connect(self.new_look)
+        self.preview.layout().addWidget(look)
         self.preview.btn.clicked.connect(self.refresh_preview)
         self.style.currentIndexChanged.connect(self.refresh_preview)
         self.detail.sliderReleased.connect(self.refresh_preview)
         QTimer.singleShot(300, self.refresh_preview)
+
+    def new_look(self):
+        self.dna = coloring.make_dna(random.randrange(10 ** 9))
+        self.refresh_preview()
 
     def _pick(self):
         d = QFileDialog.getExistingDirectory(self, "Folder of line-art images")
@@ -420,7 +430,10 @@ class ColoringForm(BookForm):
             d = coloring.quote_page(w, h, random.choice(q), seed, det, fonts.HEAVY)
         else:
             sym = self.sym.currentData() if hasattr(self, "sym") else 0
-            d = coloring.make_page(style, w, h, seed, det, sym or None)
+            if style == "kids_objects":
+                d = icons.kids_objects_page(w, h, seed, det)
+            else:
+                d = coloring.make_page(style, w, h, seed, det, sym or None, getattr(self, "dna", None))
         d.draw_pdf(c, x0, y0, 1, lw)
         c.save()
         self.preview.show_pdf(p)
@@ -434,6 +447,7 @@ class ColoringForm(BookForm):
                 "single_sided": self.single.isChecked(), "test_page": self.test.isChecked(),
                 "quotes": [q.strip() for q in self.quotes.toPlainText().splitlines() if q.strip()],
                 "image_folder": self.folder.text().strip(), "threshold": self.threshold.isChecked(),
+                "dna": self.dna if self.copies.value() == 1 else None,
                 "symmetry": self.sym.currentData() or None, "line_weight": self.lw.value(),
                 "border": self.border.isChecked(), "page_numbers": self.pnum.isChecked(),
                 "belongs_to": self.belongs.isChecked(), "thank_you": self.thanks.isChecked(),
@@ -449,7 +463,7 @@ class PuzzleForm(BookForm):
         prow = QHBoxLayout()
         self.ptypes = {}
         for k, label in (("wordsearch", "Word search"), ("sudoku", "Sudoku"), ("maze", "Mazes"),
-                         ("scramble", "Word scramble")):
+                         ("scramble", "Word scramble"), ("crossword", "Crossword")):
             cb = QCheckBox(label)
             cb.setChecked(k == "wordsearch")
             self.ptypes[k] = cb
@@ -466,8 +480,8 @@ class PuzzleForm(BookForm):
         self.form.addRow("Theme", self.theme)
         self.count = spin(5, 300, 60)
         self.form.addRow("How many", self.count)
-        self.diff = combo({"easy": "Easy", "medium": "Medium", "hard": "Hard"}, "medium")
-        self.form.addRow("Difficulty", self.diff)
+        self.diff = combo(puzzles.LEVELS, "medium")
+        self.form.addRow("Experience level", self.diff)
         self.large = QCheckBox("Large print")
         self.large.setChecked(True)
         self.form.addRow("", self.large)
@@ -475,12 +489,33 @@ class PuzzleForm(BookForm):
         self.grid = spin(0, 25, 0)
         self.grid.setSpecialValueText("Auto")
         self.form.addRow("Word search grid", self.grid)
-        self.nwords = spin(5, 30, 16)
+        self.nwords = spin(0, 30, 0)
+        self.nwords.setSpecialValueText("Auto (from level)")
         self.form.addRow("Words per puzzle", self.nwords)
+        self.section("Mazes")
+        self.mshape = combo(puzzles.MAZE_SHAPES, "rect")
+        self.form.addRow("Maze shape", self.mshape)
+        self.mtheme = combo(icons.THEME_NAMES, "none")
+        self.form.addRow("Maze theme", self.mtheme)
+        self.mdeco = QCheckBox("Pictures to color around the maze (themes only)")
+        self.mdeco.setChecked(True)
+        self.form.addRow("", self.mdeco)
         self.msize = spin(0, 60, 0)
-        self.msize.setSpecialValueText("Auto")
+        self.msize.setSpecialValueText("Auto (from level)")
         self.msize.setSuffix(" cells wide")
         self.form.addRow("Maze size", self.msize)
+        mh = QLabel("Every maze is a 'perfect' maze: one route from start to finish, checked by the generator, "
+                    "with the solution drawn at the back.")
+        mh.setWordWrap(True)
+        mh.setObjectName("hint")
+        self.form.addRow("", mh)
+        self.section("Crosswords")
+        self.clues = QPlainTextEdit()
+        self.clues.setPlaceholderText("Your own clues (optional), one per line:\nPets:\ncat: Says meow\n"
+                                      "dog: Barks at the mail carrier\n(empty = AI or built-in clue lists)")
+        self.clues.setMaximumHeight(100)
+        self.form.addRow("Clues", self.clues)
+        self.section("Word puzzles")
         self.sper = combo({0: "Auto", 1: "1 (big)", 2: "2", 4: "4"}, 0)
         self.form.addRow("Sudoku per page", self.sper)
         self.solutions = QCheckBox("Include solutions at the back")
@@ -507,7 +542,9 @@ class PuzzleForm(BookForm):
                 "puzzle_type": types, "theme": self.theme.text().strip(),
                 "count": self.count.value(), "difficulty": self.diff.currentData(),
                 "large_print": self.large.isChecked(), "grid_size": self.grid.value() or None,
-                "words_per_puzzle": self.nwords.value(), "maze_size": self.msize.value() or None,
+                "words_per_puzzle": self.nwords.value() or None, "maze_size": self.msize.value() or None,
+                "maze_shape": self.mshape.currentData(), "maze_theme": self.mtheme.currentData(),
+                "maze_decorations": self.mdeco.isChecked(), "clues": self.clues.toPlainText().strip(),
                 "sudoku_per_page": self.sper.currentData() or None, "solutions": self.solutions.isChecked(),
                 "shuffle_types": self.shuffle.isChecked(), "word_lists": self.wordlists.toPlainText().strip(),
                 "trim": self.trim.currentData(), "paper": self.paper.currentData(), "etsy": self.etsy.isChecked()}
@@ -947,6 +984,23 @@ class MainWindow(QMainWindow):
             b.clicked.connect(fn)
             btns.addWidget(b)
         right.addLayout(btns)
+        srow = QHBoxLayout()
+        srow.addWidget(QLabel("Series:"))
+        self.ser_count = spin(1, 50, 1)
+        srow.addWidget(self.ser_count)
+        srow.addWidget(QLabel("more book(s)"))
+        self.ser_sim = combo({0.15: "Very similar", 0.3: "Similar", 0.6: "Loosely related"}, 0.3)
+        srow.addWidget(self.ser_sim)
+        self.ser_colors = QCheckBox("Same cover colors")
+        srow.addWidget(self.ser_colors)
+        sb = QPushButton("\u2795 Make next in series")
+        sb.setObjectName("primary")
+        sb.setToolTip("New books that reuse this book's settings and style DNA with fresh pages. "
+                      "Novels continue with the same characters and world in a new story.")
+        sb.clicked.connect(self._make_series)
+        srow.addWidget(sb)
+        srow.addStretch(1)
+        right.addLayout(srow)
         self.lib_listing = QTextEdit()
         self.lib_listing.setReadOnly(True)
         right.addWidget(self.lib_listing, 1)
@@ -1013,6 +1067,20 @@ class MainWindow(QMainWindow):
                 self.lib_listing.setPlainText(f.read())
         except Exception:
             self.lib_listing.clear()
+
+    def _make_series(self):
+        d = self._lib_dir()
+        if not d:
+            return
+        try:
+            specs = books.next_in_series(d, self.ser_count.value(), self.ser_colors.isChecked(),
+                                         self.ser_sim.currentData())
+        except Exception as e:
+            QMessageBox.warning(self, APP_NAME, f"Couldn't read this book's settings:\n{e}")
+            return
+        self.add_jobs(specs, False)
+        self._log(f"\u2795 {len(specs)} book(s) added to the series of {os.path.basename(d)}")
+        self.tabs.setCurrentIndex(4)
 
     def _lib_open(self, rel):
         d = self._lib_dir()

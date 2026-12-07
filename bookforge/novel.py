@@ -62,6 +62,16 @@ def words(text):
     return len(text.split())
 
 
+def series_note(spec):
+    ctx = spec.get("series_context")
+    if not ctx:
+        return ""
+    n = (spec.get("series") or {}).get("number", 2)
+    return (f"\nThis is book {n} of a series. Keep the same world, tone and main characters (they may grow and "
+            f"change), reference earlier events naturally, but tell a NEW self-contained story with a new "
+            f"central problem, and a different title from earlier books. Earlier books:\n{ctx}\n")
+
+
 def default_chapters(target_words):
     return max(3, min(60, round(target_words / 2500)))
 
@@ -119,6 +129,7 @@ Point of view: {spec.get('pov', 'third person limited')}, {spec.get('tense', 'pa
 Length: about {spec.get('target_words', 30000)} words.
 Premise / ideas from the author: {premise}
 {('Working title: ' + spec['title']) if spec.get('title') else 'Invent a memorable, marketable title.'}
+{series_note(spec)}
 
 Return JSON with keys: "title", "subtitle" (short, can be "A Novel"), "logline" (one sentence),
 "setting", "themes" (list), "style" (prose style notes), "characters" (list of objects with

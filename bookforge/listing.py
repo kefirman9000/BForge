@@ -89,7 +89,12 @@ Return JSON with:
 "etsy_tags" (exactly 13 tags, each 20 characters or fewer),
 "etsy_description" (120-200 words, mention it is a printable PDF download and what sizes are included)."""
         try:
-            return normalize(llm.json(SYSTEM, prompt), title, subtitle)
+            res = normalize(llm.json(SYSTEM, prompt), title, subtitle)
+            fb = normalize(fallback(kind, title, subtitle, info), title, subtitle)
+            for k in ("description", "keywords", "etsy_tags", "etsy_description"):
+                if not res.get(k):
+                    res[k] = fb[k]
+            return res
         except Cancelled:
             raise
         except Exception:

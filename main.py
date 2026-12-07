@@ -12,6 +12,11 @@ def selftest(out_dir):
         {"type": "coloring", "title": "Selftest Quotes", "style": "quotes", "pages": 3, "seed": 2},
         {"type": "puzzle", "title": "Selftest Puzzles", "puzzle_type": "mixed", "count": 6, "seed": 3},
         {"type": "lowcontent", "title": "Selftest Journal", "template": "weekly_planner", "pages": 30, "seed": 4},
+        {"type": "puzzle", "title": "Selftest Mazes", "puzzle_type": ["maze"], "count": 9, "difficulty": "easy",
+         "maze_shape": "mixed", "maze_theme": "mixed", "seed": 6},
+        {"type": "puzzle", "title": "Selftest Crosswords", "puzzle_type": ["crossword", "scramble"], "count": 4,
+         "difficulty": "expert", "seed": 7},
+        {"type": "coloring", "title": "Selftest Kids", "style": "kids_objects", "detail": 0.1, "pages": 3, "seed": 8},
         {"type": "novel", "title": "Selftest Novel", "genre": "Mystery", "target_words": 2000, "chapters": 3,
          "_fake_llm": True, "seed": 5},
     ]
@@ -21,6 +26,11 @@ def selftest(out_dir):
             p = os.path.join(out, rel)
             assert os.path.getsize(p) > 500, p
         print("OK", s["type"], out, flush=True)
+    # series: next volume of the first coloring book
+    first = os.path.join(out_dir, "Selftest Mandalas")
+    nxt = books.next_in_series(first, 1)[0]
+    assert nxt["title"].endswith("Vol. 2") and nxt["dna"], nxt.get("title")
+    print("OK series", books.run_job(nxt, settings), flush=True)
     print("SELFTEST OK", flush=True)
 
 

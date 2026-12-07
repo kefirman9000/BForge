@@ -15,7 +15,7 @@ import time
 from PIL import Image, ImageOps
 from reportlab.lib.utils import ImageReader
 
-from . import coloring, cover, fonts, kdp, listing, lowcontent, novel, puzzles, typeset
+from . import coloring, cover, fonts, icons, kdp, listing, lowcontent, novel, puzzles, typeset
 from .llm import Cancelled, Ollama
 
 BOOK_TYPES = {"coloring": "Coloring book", "puzzle": "Puzzle book", "lowcontent": "Journal / planner / log",
@@ -83,6 +83,12 @@ def run_job(spec, settings, log=print, progress=lambda f, m="": None, cancel=lam
     fonts.register()
     spec = dict(spec)
     spec.setdefault("seed", random.randrange(10 ** 9))
+    rng = random.Random(spec["seed"])
+    # lock in the random choices so the book (and its series) can be recreated
+    if spec.get("palette") in (None, "", -1):
+        spec["palette"] = rng.randrange(len(cover.PALETTES))
+    if spec.get("type") == "coloring" and not spec.get("dna"):
+        spec["dna"] = coloring.make_dna(spec["seed"])
     ctx = Ctx(spec, settings, log, progress, cancel)
     kind = spec.get("type")
     t0 = time.time()
@@ -141,7 +147,9 @@ def _design(spec, i, w, h, images, quotes):
     if style == "quotes":
         q = quotes[i % len(quotes)]
         return coloring.quote_page(w, h, q, seed, detail, fonts.HEAVY)
-    return coloring.make_page(style, w, h, seed, detail, spec.get("symmetry") or None)
+    if style == "kids_objects":
+        return icons.kids_objects_page(w, h, seed, detail)
+    return coloring.make_page(style, w, h, seed, detail, spec.get("symmetry") or None, spec.get("dna"))
 
 
 def _draw_design(c, art_obj, x, y, w, h, lw):
@@ -311,7 +319,29 @@ def _upload_notes(kind, info):
 # =====================================================================
 # Puzzle books
 # =====================================================================
-def _word_themes(ctx, count):
+def _ai_list(ctx, count, label, prompt_fn, key, ok):
+    """Asks the model for `count` items in batches of up to 10."""
+    got = []
+    if not ctx.llm:
+        return got
+    ctx.progress(0.02, f"Choosing {label}")
+    try:
+        while len(got) < count:
+            need = min(10, count - len(got))
+            data = ctx.llm.json(f"You create {label} for puzzle books. Reply with JSON only.",
+                                prompt_fn(need, [g.get("theme") for g in got][-30:]))
+            batch = [p for p in data.get(key, []) if isinstance(p, dict) and ok(p)]
+            if not batch:
+                break
+            got += batch
+    except Cancelled:
+        raise
+    except Exception as e:
+        ctx.log(f"AI {label} failed, using built-in lists ({e})")
+    return got[:count]
+
+
+def _word_themes(ctx, count, nwords=16):
     s = ctx.spec
     if s.get("word_lists"):
         lists = s["word_lists"]
@@ -319,26 +349,15 @@ def _word_themes(ctx, count):
             lists = parse_word_lists(lists)
         if lists:
             return [lists[i % len(lists)] for i in range(count)]
-    themes = []
-    if ctx.llm:
-        ctx.progress(0.02, "Choosing puzzle words")
-        try:
-            while len(themes) < count:
-                need = min(12, count - len(themes))
-                data = ctx.llm.json(
-                    "You create word lists for word search puzzles. Reply with JSON only.",
-                    f"Create {need} different word search puzzles for a book about '{s.get('theme') or s.get('title')}'. "
-                    f"Each puzzle has a short theme title and 16 single words (4-12 letters, no spaces, family "
-                    f"friendly, no brand names). Avoid these themes: {[t['theme'] for t in themes][-30:]}. "
-                    'Return JSON {"puzzles": [{"theme": "...", "words": ["..."]}]}.')
-                got = [p for p in data.get("puzzles", []) if isinstance(p, dict) and p.get("words")]
-                if not got:
-                    break
-                themes += got
-        except Cancelled:
-            raise
-        except Exception as e:
-            ctx.log(f"Word list generation failed, using built-in lists ({e})")
+    topic = s.get("theme") or s.get("title")
+    themes = _ai_list(
+        ctx, count, "word lists",
+        lambda need, avoid: (f"Create {need} different word search puzzles for a book about '{topic}' for "
+                             f"{puzzles.LEVELS.get(s.get('difficulty'), 'adult')} solvers. Each puzzle has a short "
+                             f"theme title and {nwords} single words (3-12 letters, no spaces, family friendly, no "
+                             f"brand names). Avoid these themes: {avoid}. "
+                             'Return JSON {"puzzles": [{"theme": "...", "words": ["..."]}]}.'),
+        "puzzles", lambda p: p.get("words"))
     if len(themes) < count:
         base = [{"theme": k, "words": v.split()} for k, v in puzzles.WORD_LISTS.items()]
         rng = random.Random(s["seed"])
@@ -346,12 +365,66 @@ def _word_themes(ctx, count):
             t = dict(rng.choice(base))
             w = t["words"][:]
             rng.shuffle(w)
-            themes.append({"theme": t["theme"], "words": w[:16]})
+            themes.append({"theme": t["theme"], "words": w[:nwords]})
     return themes[:count]
 
 
+def parse_clues(text):
+    """Lines 'word: clue' (or 'word - clue'); a line 'Theme:' alone starts a new group."""
+    groups, cur = [], {"theme": "Crossword", "entries": []}
+    for ln in text.splitlines():
+        ln = ln.strip()
+        if not ln:
+            continue
+        m = re.match(r"^\s*([A-Za-z]+)\s*[:=\-–]\s*(.+)$", ln)
+        if m and " " not in m.group(1):
+            cur["entries"].append((m.group(1), m.group(2).strip()))
+        elif ln.endswith(":"):
+            if cur["entries"]:
+                groups.append(cur)
+            cur = {"theme": ln[:-1].strip(), "entries": []}
+    if cur["entries"]:
+        groups.append(cur)
+    return groups
+
+
+def _crossword_sets(ctx, count, nwords):
+    s = ctx.spec
+    if s.get("clues"):
+        groups = parse_clues(s["clues"])
+        if groups:
+            rng = random.Random(s["seed"] + 5)
+            pool = [e for g in groups for e in g["entries"]]
+            if len(groups) >= count or len(pool) < nwords * 1.3:
+                return [{"theme": groups[i % len(groups)]["theme"], "entries": groups[i % len(groups)]["entries"]}
+                        for i in range(count)]
+            return [{"theme": groups[0]["theme"], "entries": rng.sample(pool, min(len(pool), nwords + 4))}
+                    for _ in range(count)]
+    topic = s.get("theme") or s.get("title")
+    lvl = puzzles.LEVELS.get(s.get("difficulty"), "adult")
+    sets = _ai_list(
+        ctx, count, "crossword clues",
+        lambda need, avoid: (f"Create {need} crossword puzzles for a book about '{topic}', for {lvl} solvers. "
+                             f"Each has a theme title and {nwords + 4} entries: a single word (3-12 letters, no "
+                             f"spaces or hyphens) and a short, fair, factual clue that does not contain the word. "
+                             f"Avoid these themes: {avoid}. "
+                             'Return JSON {"puzzles": [{"theme": "...", "entries": [{"word": "...", "clue": "..."}]}]}.'),
+        "puzzles", lambda p: p.get("entries"))
+    out = [{"theme": p.get("theme", "Crossword"),
+            "entries": [(e.get("word", ""), e.get("clue", "")) for e in p["entries"] if isinstance(e, dict)]}
+           for p in sets]
+    rng = random.Random(s["seed"] + 9)
+    bank = list(puzzles.CLUE_BANK.items())
+    while len(out) < count:
+        th, ents = rng.choice(bank)
+        out.append({"theme": th, "entries": rng.sample(ents, min(len(ents), nwords + 4))})
+    return out[:count]
+
+
 TYPE_WORDS = {"wordsearch": "word searches", "sudoku": "sudoku puzzles", "maze": "mazes",
-              "scramble": "word scrambles"}
+              "scramble": "word scrambles", "crossword": "crosswords"}
+TYPE_LABEL = {"wordsearch": "Word Search", "sudoku": "Sudoku", "maze": "Maze", "scramble": "Word Scramble",
+              "crossword": "Crossword"}
 
 
 def _type_words(kinds):
@@ -373,6 +446,12 @@ def parse_word_lists(text):
     return out
 
 
+def _cycle(value, options, i, rng):
+    if value == "mixed":
+        return options[i % len(options)] if rng is None else rng.choice(options)
+    return value
+
+
 def build_puzzle(ctx):
     s = ctx.spec
     author = _author(s, ctx.settings)
@@ -382,45 +461,69 @@ def build_puzzle(ctx):
     n = int(s.get("count", 50))
     ptype = s.get("puzzle_type", "wordsearch")
     diff = s.get("difficulty", "medium")
+    lvl = puzzles.level(diff)
+    lvl_name = puzzles.LEVELS.get(diff, diff.title())
     rng = random.Random(s["seed"])
     large = s.get("large_print", True)
     items = []  # (kind, data)
-    kinds = ["wordsearch", "sudoku", "maze", "scramble"] if ptype == "mixed" else \
+    kinds = ["wordsearch", "sudoku", "maze", "scramble", "crossword"] if ptype == "mixed" else \
         (ptype if isinstance(ptype, list) else [ptype])
     per = {k: n // len(kinds) + (1 if i < n % len(kinds) else 0) for i, k in enumerate(kinds)}
     if "wordsearch" in per:
-        size = int(s.get("grid_size") or {"easy": 12, "medium": 15, "hard": 17}.get(diff, 15))
-        nwords = int(s.get("words_per_puzzle") or 16)
-        for t in _word_themes(ctx, per["wordsearch"]):
-            g, placed = puzzles.word_search(list(t["words"])[:nwords], size, rng, diff)
+        size = int(s.get("grid_size") or lvl["grid"])
+        nwords = int(s.get("words_per_puzzle") or lvl["words"])
+        for t in _word_themes(ctx, per["wordsearch"], nwords):
+            g, placed = puzzles.word_search(list(t["words"])[:nwords], size, rng, lvl["dirs"])
             items.append(("wordsearch", (str(t["theme"]).title(), g, placed)))
     if "sudoku" in per:
         for i in range(per["sudoku"]):
             ctx.progress(0.05 + 0.2 * i / max(1, per["sudoku"]), f"Generating sudoku {i + 1}")
-            items.append(("sudoku", puzzles.sudoku(rng, diff)))
+            items.append(("sudoku", puzzles.sudoku(rng, givens=lvl["givens"])))
     if "maze" in per:
-        cols = int(s.get("maze_size") or {"easy": 12, "medium": 20, "hard": 30}.get(diff, 20))
+        shapes = [k for k in puzzles.MAZE_SHAPES if k != "mixed"]
+        themes = [k for k in icons.THEMES]
+        shape_opt = s.get("maze_shape", "rect")
+        theme_opt = s.get("maze_theme", "none")
+        size_opt = int(s.get("maze_size") or 0)
         for i in range(per["maze"]):
-            rows = int(cols * 1.3)
-            m = puzzles.maze(cols, rows, rng)
-            items.append(("maze", (cols, rows, m, puzzles.maze_solution(m, cols, rows))))
+            ctx.progress(0.25 + 0.05 * i / max(1, per["maze"]), f"Generating maze {i + 1}")
+            shape = shapes[(i + rng.randrange(len(shapes))) % len(shapes)] if shape_opt == "mixed" else shape_opt
+            theme = themes[i % len(themes)] if theme_opt == "mixed" else (None if theme_opt == "none" else theme_opt)
+            cols = size_opt or lvl["maze"]
+            if shape == "circle":
+                mz = puzzles.theta_maze(max(3, size_opt // 2 if size_opt else lvl["rings"]), rng)
+            else:
+                rows = int(cols * 1.3) if shape == "rect" else cols
+                mz = puzzles.shaped_maze(shape, cols, rows, rng)
+            items.append(("maze", (mz, theme)))
     if "scramble" in per:
-        for t in _word_themes(ctx, per["scramble"]):
-            items.append(("scramble", (str(t["theme"]).title(), puzzles.scramble(list(t["words"])[:12], rng))))
+        lo, hi = lvl["scr"]
+        for t in _word_themes(ctx, per["scramble"], 16):
+            ws = [w for w in t["words"] if lo <= len(puzzles.clean_word(w)) <= hi] or t["words"]
+            items.append(("scramble", (str(t["theme"]).title(), puzzles.scramble(list(ws)[:12], rng))))
+    if "crossword" in per:
+        nwords = lvl["cross"]
+        max_size = {"beginner": 9, "easy": 11, "medium": 15, "hard": 17, "expert": 19}.get(diff, 15)
+        for i, cs in enumerate(_crossword_sets(ctx, per["crossword"], nwords)):
+            ctx.progress(0.3 + 0.05 * i / max(1, per["crossword"]), f"Building crossword {i + 1}")
+            cw = puzzles.crossword(cs["entries"][:nwords + 4], rng, max_size)
+            if cw:
+                cw["words"] = cw["words"][:]  # keep all placed words
+                items.append(("crossword", (str(cs["theme"]).title(), cw)))
     if s.get("shuffle_types") and len(kinds) > 1:
         rng.shuffle(items)
+    numbered = [(i + 1, k, d) for i, (k, d) in enumerate(items)]
+    maze_lw = lvl["lw"] * float(s.get("line_weight", 1.0))
 
     def puzzle_pages(b):
         sud_per_page = int(s.get("sudoku_per_page") or (1 if large else 2))
         k = 0
-        num = 0
-        while k < len(items):
-            kind, data = items[k]
+        while k < len(numbered):
+            no, kind, data = numbered[k]
             if kind == "sudoku":
                 group = []
-                while k < len(items) and items[k][0] == "sudoku" and len(group) < sud_per_page:
-                    num += 1
-                    group.append((num, items[k][1]))
+                while k < len(numbered) and numbered[k][1] == "sudoku" and len(group) < sud_per_page:
+                    group.append((numbered[k][0], numbered[k][2]))
                     k += 1
 
                 def f(c, L, pn, group=group):
@@ -428,70 +531,76 @@ def build_puzzle(ctx):
                     cols_ = 2 if len(group) > 2 else 1
                     rows_ = -(-len(group) // cols_)
                     cw, slot = w / cols_, h / rows_
-                    for j, (no, (puz, sol)) in enumerate(group):
+                    for j, (no_, (puz, sol)) in enumerate(group):
                         size = min(cw - 12, slot - 40)
                         gx = x + (j % cols_) * cw + (cw - size) / 2
                         gy = y + h - (j // cols_ + 1) * slot + (slot - size) / 2 - 8
-                        puzzles.draw_sudoku(c, gx, gy, size, puz, None, f"Puzzle #{no}  •  {diff.title()}")
+                        puzzles.draw_sudoku(c, gx, gy, size, puz, None, f"Sudoku #{no_}  •  {lvl_name}")
                 b.add(f, True)
                 continue
-            num += 1
             if kind == "wordsearch":
                 theme, g, placed = data
 
-                def f(c, L, pn, no=num, theme=theme, g=g, placed=placed):
+                def f(c, L, pn, no=no, theme=theme, g=g, placed=placed):
                     puzzles.draw_word_search(c, L.content_box(pn), f"#{no}  {theme}", g, placed)
             elif kind == "scramble":
                 theme, pairs = data
 
-                def f(c, L, pn, no=num, theme=theme, pairs=pairs):
+                def f(c, L, pn, no=no, theme=theme, pairs=pairs):
                     puzzles.draw_scramble(c, L.content_box(pn), f"#{no}  Unscramble: {theme}", pairs)
-            else:
-                cols, rows, m, sol = data
+            elif kind == "crossword":
+                theme, cw = data
 
-                def f(c, L, pn, no=num, cols=cols, rows=rows, m=m):
-                    puzzles.draw_maze(c, L.content_box(pn), cols, rows, m, f"Maze #{no}")
+                def f(c, L, pn, no=no, theme=theme, cw=cw):
+                    puzzles.draw_crossword(c, L.content_box(pn), f"Crossword #{no}  •  {theme}", cw)
+            else:
+                mz, theme = data
+
+                def f(c, L, pn, no=no, mz=mz, theme=theme):
+                    puzzles.draw_maze_page(c, L.content_box(pn), mz, f"Maze #{no}", theme, maze_lw,
+                                           decorate=s.get("maze_decorations", True), seed=s["seed"] + no)
             b.add(f, True)
             k += 1
 
     def answer_pages(b):
-        if not s.get("solutions", True):
+        if not s.get("solutions", True) or not numbered:
             return
         b.ensure_recto() if not b.printable else None
         b.add(typeset.section_page("Solutions"))
-        per_page = 4
-        num = 0
-        sols = []
-        for kind, data in items:
-            num += 1
-            sols.append((num, kind, data))
-        for start in range(0, len(sols), per_page if sols and sols[0][1] != "sudoku" else 6):
-            chunk = sols[start:start + (per_page if sols[start][1] != "sudoku" else 6)]
+        order = [k for k in ("wordsearch", "crossword", "scramble", "sudoku", "maze") if k in kinds]
+        for kind in order:
+            sols = [t for t in numbered if t[1] == kind]
+            per_page = 6 if kind == "sudoku" else 4
+            for start in range(0, len(sols), per_page):
+                chunk = sols[start:start + per_page]
 
-            def f(c, L, pn, chunk=chunk):
-                x, y, w, h = L.content_box(pn)
-                n_ = len(chunk)
-                cols = 2
-                rows = 2 if chunk[0][1] != "sudoku" else 3
-                cw, ch = w / cols, h / rows
-                for j, (no, kind, data) in enumerate(chunk):
-                    bx = x + (j % cols) * cw
-                    by = y + h - (j // cols + 1) * ch
-                    box = (bx + 6, by + 6, cw - 12, ch - 12)
-                    if kind == "wordsearch":
-                        theme, g, placed = data
-                        puzzles.draw_word_search(c, box, f"#{no}", g, placed, answers=True)
-                    elif kind == "scramble":
-                        theme, pairs = data
-                        puzzles.draw_scramble(c, box, f"#{no}  {theme}", pairs, answers=True)
-                    elif kind == "sudoku":
-                        puz, sol = data
-                        size = min(cw, ch) - 34
-                        puzzles.draw_sudoku(c, bx + (cw - size) / 2, by + 10, size, puz, sol, f"#{no}")
-                    else:
-                        cols_, rows_, m, sol = data
-                        puzzles.draw_maze(c, box, cols_, rows_, m, f"#{no}", sol, lw=0.8)
-            b.add(f, True)
+                def f(c, L, pn, chunk=chunk, kind=kind):
+                    x, y, w, h = L.content_box(pn)
+                    cols = 2
+                    rows = 3 if kind == "sudoku" else 2
+                    cw, ch = w / cols, h / rows
+                    for j, (no, _, data) in enumerate(chunk):
+                        bx = x + (j % cols) * cw
+                        by = y + h - (j // cols + 1) * ch
+                        box = (bx + 6, by + 6, cw - 12, ch - 12)
+                        if kind == "wordsearch":
+                            theme, g, placed = data
+                            puzzles.draw_word_search(c, box, f"#{no}", g, placed, answers=True)
+                        elif kind == "scramble":
+                            theme, pairs = data
+                            puzzles.draw_scramble(c, box, f"#{no}  {theme}", pairs, answers=True)
+                        elif kind == "crossword":
+                            theme, cw_ = data
+                            puzzles.draw_crossword(c, box, f"#{no}  {theme}", cw_, answers=True, clues=False)
+                        elif kind == "sudoku":
+                            puz, sol = data
+                            size = min(cw, ch) - 34
+                            puzzles.draw_sudoku(c, bx + (cw - size) / 2, by + 10, size, puz, sol, f"#{no}")
+                        else:
+                            mz, theme = data
+                            puzzles.draw_maze_page(c, box, mz, f"#{no}", None, 0.7, solution=True,
+                                                   decorate=False, small=True)
+                b.add(f, True)
 
     def make_book(trim, printable):
         b = typeset.PageBook(trim, printable=printable)
@@ -499,22 +608,29 @@ def build_puzzle(ctx):
         b.add(typeset.copyright_page(title, author, "puzzle"))
         puzzle_pages(b)
         answer_pages(b)
-        b.add(typeset.thank_you_page(author, "puzzle book"))
+        if s.get("thank_you", True):
+            b.add(typeset.thank_you_page(author, "puzzle book"))
         return b
 
-    ctx.progress(0.3, "Laying out puzzles")
+    ctx.progress(0.4, "Laying out puzzles")
     book = make_book(s.get("trim", "8.5 x 11 in"), False)
     interior = os.path.join(out, "KDP", "interior.pdf")
-    pages = book.render(interior, lambda f: ctx.progress(0.3 + 0.3 * f, "Laying out puzzles"), title)
-    ctx.log(f"KDP interior: {pages} pages")
+    pages = book.render(interior, lambda f: ctx.progress(0.4 + 0.2 * f, "Laying out puzzles"), title)
+    ctx.log(f"KDP interior: {pages} pages, {len(items)} puzzles ({lvl_name})")
     ctx.progress(0.62, "Making the cover")
-    blurb = s.get("blurb") or _default_blurb("puzzle", s, n).replace("puzzles", _type_words(kinds), 1)
+    blurb = s.get("blurb") or _default_blurb("puzzle", s, len(items)).replace("puzzles", _type_words(kinds), 1)
+    if diff in ("beginner", "easy"):
+        blurb = blurb.replace("Sharpen your mind with", "Have fun with")
     if not s.get("solutions", True):
         blurb = blurb.replace(" Full solutions are included at the back of the book.", "")
     cov_pdf = os.path.join(out, "KDP", "cover.pdf")
+    sample = None
+    first_maze = next((d for k, d in items if k == "maze"), None)
+    default_badge = lvl_name.split(" (")[1].rstrip(")").title() if "(" in lvl_name else \
+        ("Large print" if large else f"{len(items)} puzzles")
     geo = cover.build_cover(cov_pdf, "puzzle", s.get("trim", "8.5 x 11 in"), pages, s.get("paper", "white"),
                             title, subtitle, author, blurb, s["seed"],
-                            badge=s.get("badge", "Large print" if large else f"{n} puzzles"), **_cover_opts(s))
+                            badge=s.get("badge", default_badge), **_cover_opts(s))
     front = cover.front_image(cov_pdf, geo, os.path.join(out, "front_cover.jpg"))
     etsy = []
     if s.get("etsy", True):
@@ -524,8 +640,9 @@ def build_puzzle(ctx):
             pb.render(p, None, title)
             etsy.append(p)
     _finish(ctx, out, "puzzle", title, subtitle, author, interior, front, etsy,
-            {"summary": blurb, "contents": f"{n} {_type_words(kinds)} ({diff})" + (" with solutions" if s.get("solutions", True) else ""), "size": s.get("trim"),
-             "pages": pages, "large_print": large}, preview_pages=[2, 3, 4, 5, 6])
+            {"summary": blurb, "contents": f"{len(items)} {_type_words(kinds)} ({lvl_name})" +
+             (" with solutions" if s.get("solutions", True) else ""), "size": s.get("trim"),
+             "pages": pages, "large_print": large, "level": lvl_name}, preview_pages=[2, 3, 4, 5, 6])
     return out
 
 
@@ -590,7 +707,9 @@ def build_novel(ctx):
         from .llm import FakeLLM
         ctx.llm = FakeLLM()
     author = _author(s, ctx.settings)
-    out = ctx.out_dir(s.get("title") or s.get("genre", "Novel"))
+    if s.get("series_chain") and not s.get("series_context"):
+        s["series_context"] = series_context(s["series_chain"])
+    out = ctx.out_dir(s.get("title") or (s.get("series") or {}).get("name") or s.get("genre", "Novel"))
     state_path = os.path.join(out, "project.json")
     if not os.path.exists(state_path):
         novel.save({"spec": s, "chapters": []}, state_path)
@@ -635,6 +754,63 @@ def build_novel(ctx):
             except OSError:
                 pass
     return out
+
+
+# =====================================================================
+# Series: new books that share the look and settings of an existing one
+# =====================================================================
+def _next_title(title, n):
+    m = re.match(r"^(.*?)(?:,?\s*(?:Vol\.?|Volume|Book)\s*(\d+))?\s*$", title or "", re.I)
+    base = (m.group(1) if m else title).strip() or "Untitled"
+    return base, f"{base} Vol. {n}"
+
+
+def next_in_series(book_dir, count=1, keep_colors=False, variation=0.3):
+    """Specs for the next `count` books in the series of the book in book_dir."""
+    with open(os.path.join(book_dir, "book.json"), encoding="utf-8") as f:
+        prev = json.load(f)
+    series = prev.get("series") or {}
+    start = int(series.get("number") or 1) + 1
+    out = []
+    dna = prev.get("dna")
+    for k in range(count):
+        n = start + k
+        s = {key: v for key, v in prev.items() if key not in ("out_dir", "seed", "_fake_llm")}
+        s["seed"] = random.randrange(10 ** 9)
+        if prev["type"] == "novel":
+            base = series.get("name") or prev.get("title")
+            if not base and os.path.exists(os.path.join(book_dir, "project.json")):
+                base = (novel.load(os.path.join(book_dir, "project.json")).get("bible") or {}).get("title")
+            base = (base or "Series") + " series"
+            s["title"] = ""
+            s["series_from"] = book_dir if k == 0 else ""
+            s["series_chain"] = series.get("chain", []) + [book_dir]
+            s["premise"] = ""
+        else:
+            base, s["title"] = _next_title(series.get("name") or prev.get("title"), n)
+            if dna:
+                s["dna"] = coloring.mutate_dna(dna, s["seed"], variation)
+        s["series"] = {"name": base, "number": n, "chain": series.get("chain", []) + [book_dir]}
+        if not keep_colors and prev.get("palette") not in (None, "", -1):
+            s["palette"] = (int(prev["palette"]) + k + 1) % len(cover.PALETTES)
+        out.append(s)
+    return out
+
+
+def series_context(book_dirs):
+    """Text describing earlier books of a novel series for the planner."""
+    parts = []
+    for i, d in enumerate(book_dirs):
+        p = os.path.join(d, "project.json")
+        if not os.path.exists(p):
+            continue
+        st = novel.load(p)
+        b = st.get("bible") or {}
+        chars = "; ".join(f"{c.get('name')} ({c.get('role')}): {c.get('description')}" for c in b.get("characters", []))
+        summ = " ".join(c.get("summary", "") for c in st.get("chapters", []))[-2500:]
+        parts.append(f"BOOK {i + 1}: {b.get('title')}\nSetting: {b.get('setting')}\nCharacters: {chars}\n"
+                     f"Style: {b.get('style')}\nWhat happened: {summ}")
+    return "\n\n".join(parts)
 
 
 # =====================================================================
