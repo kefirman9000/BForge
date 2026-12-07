@@ -1,0 +1,111 @@
+name: Windows release
+
+# A release is published automatically whenever bookforge/__init__.py has a
+# __version__ that doesn't have a GitHub release yet. To ship an update:
+# bump __version__, commit, push to main.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      publish: ${{ steps.v.outputs.publish }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        run: |
+          tag=""
+          if [ "${{ github.ref_type }}" = "tag" ]; then tag="${{ github.ref_name }}"; fi
+          if [ -z "$tag" ]; then
+            tag="v$(sed -n 's/^__version__ = "\(.*\)"/\1/p' bookforge/__init__.py)"
+          fi
+          publish=true
+          if [ "${{ github.event_name }}" = "push" ] && [ "${{ github.ref_type }}" = "branch" ]; then
+            if gh release view "$tag" --repo "${{ github.repository }}" >/dev/null 2>&1; then publish=false; fi
+          fi
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then publish=false; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Stamp version
+        shell: pwsh
+        run: |
+          $v = "${{ needs.version.outputs.tag }}".TrimStart("v")
+          (Get-Content bookforge/__init__.py) -replace '__version__ = ".*"', "__version__ = `"$v`"" | Set-Content bookforge/__init__.py
+      - name: Build app
+        run: pyinstaller --noconfirm --clean BookForge.spec
+      - name: Smoke test (every book type)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath "dist\BookForge\BookForge.exe" -ArgumentList "--selftest","$PWD\st" -Wait -PassThru
+          if (Test-Path st\selftest.log) { Get-Content st\selftest.log }
+          if (Test-Path st\selftest.error.txt) { Get-Content st\selftest.error.txt }
+          if ($p.ExitCode -ne 0) { throw "selftest failed ($($p.ExitCode))" }
+      - name: Update + restart test
+        shell: pwsh
+        run: |
+          Compress-Archive -Path dist\BookForge -DestinationPath upd.zip
+          New-Item -ItemType Directory -Force installed | Out-Null
+          Copy-Item -Recurse dist\BookForge installed\
+          $marker = Join-Path $PWD "relaunched.txt"
+          $env:BOOKFORGE_UPDATE_MARKER = $marker
+          Start-Process -FilePath "installed\BookForge\BookForge.exe" -ArgumentList "--test-update",(Resolve-Path upd.zip) -Wait
+          for ($i = 0; $i -lt 60 -and -not (Test-Path $marker); $i++) { Start-Sleep 1 }
+          Get-Content "$env:TEMP\BookForge_update.log" -ErrorAction SilentlyContinue
+          if (-not (Test-Path $marker)) { throw "app did not restart after update" }
+      - name: Zip
+        shell: pwsh
+        run: |
+          $tag = "${{ needs.version.outputs.tag }}"
+          New-Item -ItemType Directory -Force out | Out-Null
+          Compress-Archive -Path dist\BookForge -DestinationPath "out\BookForge-$tag-windows.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BookForge-windows
+          path: out/*.zip
+          compression-level: 0
+
+  release:
+    needs: [version, build]
+    if: needs.version.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dl
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: BookForge ${{ needs.version.outputs.tag }}
+          files: dl/*.zip
+          overwrite_files: true
+          generate_release_notes: true

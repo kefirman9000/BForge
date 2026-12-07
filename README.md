@@ -1,0 +1,54 @@
+# BookForge
+
+Windows desktop app that automates making books to sell on **Amazon KDP**, **Etsy** and **Gumroad**:
+coloring books, puzzle books, journals/planners/logbooks and full-length novels.
+
+Every book comes out ready to upload:
+
+| Folder | What's inside |
+|---|---|
+| `KDP/interior.pdf` | Paperback interior. Fonts are embedded, mirrored margins and the gutter follow KDP's page-count table, no bleed |
+| `KDP/cover.pdf` | Full-wrap cover (back, spine, front) with 0.125 in bleed. The spine width is worked out from the page count and paper type, and a space is left clear for the barcode |
+| `KDP/kindle.epub` + `kindle_cover.jpg` | Kindle ebook (novels) |
+| `Etsy/*.pdf` | Printable downloads in US Letter and A4 |
+| `Etsy/listing_*.jpg` | Gallery images for the listing (cover mockup, page collage, close-up) |
+| `listing.txt` | KDP title, subtitle, description, 7 keywords and categories, plus the Etsy title, 13 tags and description |
+
+## Book types
+
+- **Coloring books**: original procedural line art in these styles: mandalas, stained glass, rose windows, zen patchwork, floral doodles, geometric tiles, big shapes for kids, mixed, and quote pages with outlined lettering. A slider sets the detail from kids to adults. You can also import a folder of your own line-art images. Pages are single-sided, and the book includes a color test page and a "belongs to" page.
+- **Puzzle books**: word search, sudoku (one unique solution each), mazes and word scrambles, with answer keys at the back. Tick one type for a single-type book (for example only mazes) or several to mix them.
+- **Journals / planners / logbooks**: lined (wide or college ruled), dot grid, graph paper, blank, draw-and-write, gratitude, daily planner, weekly planner, habit tracker, reading log, recipe book, workout log and budget.
+- **Novels**: written chapter by chapter by a local [Ollama](https://ollama.com) model. The app first makes a story bible and an outline, keeps continuity notes as it goes, and writes the back-cover blurb. Progress is saved after every chapter, so you can stop and resume. The paperback is typeset with chapters starting on right-hand pages, running heads and hyphenation.
+
+## Customization
+For each book you can set:
+
+- Trim size and paper type
+- Cover colors, title font and badge, back-cover text, and a pen name for that book
+- Which printable sizes to make
+- Series: make N volumes at once, each with new designs
+
+Per type you can also set:
+
+- **Coloring**: mandala symmetry, line thickness, a frame around each design, page numbers, and the front and back pages
+- **Puzzles**: grid size, words per puzzle, maze size, sudoku per page (1, 2 or 4), solutions on or off, types mixed or grouped, and your own word lists (`Theme: word, word, ...`)
+- **Novels**: genre, premise, audience, tone, point of view, tense, length, chapter count, dedication and chapter labels
+
+## AI (optional except for novels)
+Install Ollama and pull a model, e.g. `ollama pull qwen2.5:14b` (or `llama3.1:8b` on smaller GPUs).
+BookForge uses it for novels, quotes, themed word lists, listing copy and the **"Fill queue with ideas"** button.
+Without Ollama, everything except novels still works, using built-in text.
+
+## Queue
+Add books with **Add to queue**, or press **Make now**. The queue runs one book after another in the background and survives restarts. Novels continue from the last finished chapter.
+
+## Run from source
+```
+run_from_source.bat
+```
+Windows builds are published to Releases automatically when `__version__` in `bookforge/__init__.py` is bumped
+and pushed to `main`; the in-app **Check for Updates** button installs them.
+
+## Before you publish
+Check every file in KDP's previewer. When KDP asks, declare AI-generated content honestly. Also check that your titles and keywords don't use trademarks.
