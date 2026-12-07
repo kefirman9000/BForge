@@ -455,6 +455,11 @@ OPP = {"E": "W", "W": "E", "N": "S", "S": "N"}
 def shaped_maze(shape, cols, rows, rng):
     """Returns dict(cells, open, start, end, path). start opens to the top
     (N), end opens to the bottom (S)."""
+    # pointy shapes need enough cells to read as the shape
+    min_cols = {"star": 13, "triangle": 9, "heart": 8, "diamond": 7, "hexagon": 6, "disc": 6}.get(shape, 0)
+    if cols < min_cols:
+        rows = max(rows, int(rows * min_cols / cols))
+        cols = min_cols
     cells = shape_mask(shape, cols, rows)
     if len(cells) < 4:
         cells = shape_mask("rect", cols, rows)
