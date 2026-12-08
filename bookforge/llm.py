@@ -22,6 +22,7 @@ class Ollama:
         self.num_ctx = num_ctx
         self.cancel = cancel or (lambda: False)
         self.on_token = on_token
+        self.calls = 0
 
     # ---------------------------------------------------------------
     def _post(self, path, payload, stream=False, timeout=600):
@@ -46,6 +47,7 @@ class Ollama:
         return self.models() is not None
 
     def chat(self, system, prompt, json_mode=False, max_tokens=None, temperature=None):
+        self.calls += 1
         msgs = []
         if system:
             msgs.append({"role": "system", "content": system})
@@ -107,12 +109,14 @@ class FakeLLM:
 
     def __init__(self, *a, **k):
         self.i = 0
+        self.calls = 0
 
     def available(self):
         return True
 
     def chat(self, system, prompt, json_mode=False, **k):
         self.i += 1
+        self.calls += 1
         if json_mode:
             return json.dumps(self._json_for(prompt))
         para = ("The rain had not stopped for three days, and Mara had stopped counting the drips from the "
@@ -121,6 +125,7 @@ class FakeLLM:
         return "\n\n".join([para] * 6)
 
     def json(self, system, prompt, **k):
+        self.calls += 1
         return self._json_for(prompt)
 
     def _json_for(self, prompt):

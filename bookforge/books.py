@@ -296,10 +296,19 @@ def _default_blurb(kind, s, n):
 
 
 def _finish(ctx, out, kind, title, subtitle, author, interior, front, etsy_pdfs, info, preview_pages):
+    content_calls = getattr(ctx.llm, "calls", 0) if ctx.llm else 0
     ctx.progress(0.86, "Writing the listing")
     lst = listing.make_listing(ctx.llm, kind, title, subtitle, info)
     lst["title"] = title  # keep the user's title on the files that match the cover
     listing.write_listing(out, lst, extra=_upload_notes(kind, info))
+    # remember what AI wrote, for KDP's AI-content question
+    ctx.spec["ai"] = {"text": bool(content_calls) or kind == "novel", "images": False,
+                      "listing": bool(ctx.llm) and getattr(ctx.llm, "calls", 0) > content_calls}
+    try:
+        with open(os.path.join(out, "book.json"), "w", encoding="utf-8") as f:
+            json.dump(ctx.spec, f, indent=1)
+    except OSError:
+        pass
     if ctx.spec.get("etsy", True) and etsy_pdfs:
         ctx.progress(0.92, "Listing images")
         try:

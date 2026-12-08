@@ -744,8 +744,11 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.queue_tab, "⚙ Queue")
         self.library = self._library_tab()
         self.tabs.addTab(self.library, "\U0001F4E6 Library")
+        from .gui_publish import PublishTab
+        self.publish_tab = PublishTab(self)
+        self.tabs.addTab(self.publish_tab, "\U0001F680 Publish")
         self.tabs.addTab(self._settings_tab(), "Settings")
-        self.tabs.currentChanged.connect(lambda i: self.refresh_library() if self.tabs.widget(i) is self.library else None)
+        self.tabs.currentChanged.connect(self._tab_changed)
         v.addWidget(self.tabs, 1)
 
         bottom = QHBoxLayout()
@@ -1175,8 +1178,20 @@ class MainWindow(QMainWindow):
             pass
 
     # ------------------------------------------------------------ settings
+    def _tab_changed(self, i):
+        w = self.tabs.widget(i)
+        if w is self.library:
+            self.refresh_library()
+        elif w is getattr(self, "publish_tab", None):
+            self.publish_tab.refresh()
+
     def _settings_tab(self):
+        from .gui_publish import EtsySettings
+        outer = QScrollArea()
+        outer.setWidgetResizable(True)
+        outer.setFrameShape(QFrame.NoFrame)
         w = QWidget()
+        outer.setWidget(w)
         f = QFormLayout(w)
         self.s_author = QLineEdit(self.settings.get("author", ""))
         self.s_author.setPlaceholderText("Pen name printed on covers and title pages")
@@ -1205,16 +1220,19 @@ class MainWindow(QMainWindow):
         tip.setWordWrap(True)
         tip.setObjectName("hint")
         f.addRow(tip)
+        self.etsy_box = EtsySettings(self)
+        f.addRow(self.etsy_box)
         sb = QPushButton("Save settings")
         sb.setObjectName("primary")
         sb.clicked.connect(self.save_settings)
         f.addRow("", sb)
-        return w
+        return outer
 
     def save_settings(self):
         self.settings.update({"author": self.s_author.text().strip(), "output_dir": self.s_out.text().strip(),
                               "ollama_url": self.s_url.text().strip() or "http://localhost:11434",
                               "temperature": self.s_temp.value(), "num_ctx": self.s_ctx.value()})
+        self.etsy_box.save_into(self.settings)
         store.save_settings(self.settings)
         self.status.setText("Settings saved")
         self.check_ai()
